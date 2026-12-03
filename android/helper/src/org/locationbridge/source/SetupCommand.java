@@ -21,6 +21,7 @@ final class SetupCommand {
             case 26: return "pairing";
             case 27: return "network";
             case 28: return "arch";
+            case 29: return "already_paired";
             default: return "failed";
         }
     }

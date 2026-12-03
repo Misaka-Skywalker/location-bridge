@@ -14,7 +14,7 @@ Location Bridge 通过 Apple 的开发者位置模拟服务，将 Android 手机
 
 1. [下载 Location Bridge APK](https://github.com/Misaka-Skywalker/location-bridge/releases/latest/download/location-bridge.apk)，安装到 Android 手机。
 2. 从同一发行渠道安装 Termux 和 Termux:API，确保两个应用使用相同签名。手动打开一次 Termux，等待首次初始化完成。[F-Droid 上的 Termux](https://f-droid.org/en/packages/com.termux/) · [F-Droid 上的 Termux:API](https://f-droid.org/en/packages/com.termux.api/)
-3. 从 Location Bridge 首页或设置打开**配置向导**。按提示授予 Android 权限、在 Termux 中启用外部应用调用，再安装桥接脚本和 ARM64 运行环境。选择 USB 或 Wi-Fi 配对。首次通过 Wi-Fi 配对需要目标 UDID，且目标系统需为 iOS／iPadOS 27 或更高版本。已有配对环境可继续使用。
+3. 从 Location Bridge 首页或设置打开**配置向导**。按提示授予 Android 权限、在 Termux 中启用外部应用调用，再安装桥接脚本和 ARM64 运行环境。回到首页，点**配对新设备**，选择 USB 或 Wi-Fi。首次 Wi-Fi 配对需要 iOS／iPadOS 27 或更高版本，在要添加的设备上输入 Termux 显示的六位码即可。
 4. 配置完成后点击**连接**。接有数据线且能识别目标时优先使用 USB，否则尝试 Wi-Fi。使用 Wi-Fi 时，请将两台设备接入同一网络，或让目标设备加入 Android 手机的热点。
 
 有多台已配对设备时，可在连接时选择接收端。通过 Wi-Fi 可多选，连接后可逐台断开。

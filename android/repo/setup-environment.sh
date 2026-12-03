@@ -50,7 +50,7 @@ if [[ "$action" != install ]]; then
   python "$bundle_dir/setup-target.py" "$action" "$udid" 9>&-
   result=$?
   case "$result" in
-    0|22|23|24|25|26|27) exit "$result" ;;
+    0|22|23|24|25|26|27|29) exit "$result" ;;
     *) exit 26 ;;
   esac
 fi

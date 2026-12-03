@@ -17,10 +17,12 @@ The Android permission allows the helper to run commands and access the Termux e
 
 On the iPad or iPhone, open **Settings → Privacy & Security → Developer Mode**. Turn it on, restart and confirm after unlocking. If the switch is missing, connect the target to a Mac and begin pairing in Xcode, then check Settings again. You can find the target’s UDID in Finder or iTunes device information. [Apple’s Developer Mode guide](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 
-- **USB.** Connect the Android phone and target with a data cable. In the wizard, tap **USB pairing**. Allow USB access on Android, unlock the target, tap **Trust** when prompted, and enter the target’s passcode if requested. If there is a single eligible USB target, the wizard can identify it with the UDID field empty.
-- **Wi-Fi.** First-time Wi-Fi pairing in the wizard uses `pymobiledevice3` 11.52.1’s `remote pair-host`, which requires iOS/iPadOS 27 or later. Join both devices to the same network and enter the target UDID unless it is already saved. Tap **Wi-Fi pairing**, open **Settings → Developer → Paired Macs** on the target, and choose the advertised host under **Other Devices**. Enter the six-digit code shown in Termux on the target. Use USB on older systems or keep an existing working Wi-Fi pairing.
+Open **Pair new device** on the Android home screen. Each attempt pairs one receiver.
 
-Previous releases delivered locations to an iPad over USB and Wi-Fi, including an app-initiated USB connection. The 0.7.0 wizard still needs a fresh-device end-to-end test for each transport. An iPhone receiving simulated location also still needs device testing. [Validation history](../../CHANGELOG.md)
+- **USB.** Connect the two devices with a data cable, then tap **USB pairing**. Android must control the USB connection. If the phone only charges, select the phone as the USB host or enable OTG in its settings. Allow USB access on Android. Unlock the iPad or iPhone and tap **Trust** when prompted.
+- **Wi-Fi.** Join both devices to the same Wi-Fi network, then tap **Wi-Fi pairing**. On the iPad or iPhone, open **Settings → Developer → Paired Macs** and select **Location Bridge** under **Other Devices**. Enter the six-digit code shown in Termux on that device. First-time Wi-Fi pairing requires iOS/iPadOS 27 or later. For older versions, use USB or an existing Wi-Fi pairing.
+
+Return to the helper for the result. Open **Settings → Paired devices** to check the list. Pairing another receiver keeps the existing records and the default device.
 
 ## Choose receiving devices
 

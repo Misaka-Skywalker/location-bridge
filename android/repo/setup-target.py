@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import signal
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import UUID, uuid4
 from bridge_targets import (
     canonical_udid, configured_targets, mobile_model, read_record,
     remote_fields, remote_key_matches, safe_name,
@@ -22,6 +24,9 @@ BUNDLE = Path(__file__).resolve().parent
 GUEST_SETUP = '/mnt/lb-setup/setup-target.py'
 GUEST_PYTHON = '/opt/location-bridge/bin/python'
 GUEST_MUX = '/mnt/lb-usbmuxd'
+GUEST_WIFI_HOME = '/mnt/lb-pair'
+WIFI_HOST_NAME = 'Location Bridge'
+WIFI_TIMEOUT = 120
 FILES = (
     'bridge-launch.sh', 'bridge-usb-daemon.sh', 'bridge_discovery.py', 'bridge_external.py',
     'bridge_fusion.py', 'bridge_group.py', 'bridge_service.py', 'bridge_status.py', 'bridge_targets.py',
@@ -112,7 +117,7 @@ def guest_confirmation(step, udid, *, status_on_failure, binds=(), variables=())
     result = run(*guest('env', *variables, GUEST_PYTHON, GUEST_SETUP, step, udid, binds=binds),
                  timeout=80, capture=True)
     if result.returncode:
-        if result.returncode in {22, 23, 24, 25, 26, 27}:
+        if result.returncode in {22, 23, 24, 25, 26, 27, 29}:
             raise SetupError(result.returncode)
         raise SetupError(status_on_failure)
     try:
@@ -125,20 +130,33 @@ def guest_confirmation(step, udid, *, status_on_failure, binds=(), variables=())
     return confirmed
 
 
-def only_usb_path():
+def only_usb_path(root):
     try:
         result = run('termux-usb', '-l', timeout=15, capture=True)
         devices = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         raise SetupError(24) from None
-    if (result.returncode or not isinstance(devices, list) or len(devices) != 1
+    if result.returncode or not isinstance(devices, list):
+        raise SetupError(24)
+    if not devices:
+        from bridge_usb import request
+
+        # Auto preserves an active USB debugging connection and filters Apple mobile devices.
+        try:
+            role = asyncio.run(request(source_key(root), operation='auto'))
+        except (SetupError, OSError, TimeoutError, ValueError):
+            raise SetupError(24) from None
+        if role['result'] != 'host':
+            raise SetupError(24)
+        devices = role['devices']
+    if (len(devices) != 1
             or not isinstance(devices[0], str) or not re.fullmatch(r'/dev/bus/usb/[0-9]+/[0-9]+', devices[0])):
         raise SetupError(24)
     return devices[0]
 
 
 def usb_pair(root, expected):
-    device = only_usb_path()
+    device = only_usb_path(root)
     with tempfile.TemporaryDirectory(prefix='.usb-', dir=root) as tmp:
         attempt = Path(tmp)
         callback = attempt / 'open-usb'
@@ -211,6 +229,10 @@ async def usb_guest(expected):
 
 
 def remote_record(path, expected, *, require_peer):
+    if path.suffix != '.plist' or not path.stem.startswith('remote_'):
+        return None
+    if not same_udid(path.stem.removeprefix('remote_'), expected):
+        return None
     value = read_record(path)
     if not remote_fields(value):
         return None
@@ -219,16 +241,12 @@ def remote_record(path, expected, *, require_peer):
     if require_peer or peer is not None or model is not None:
         return value if same_udid(peer, expected) and mobile_model(model) else None
     # Older records are keyed by the library-authenticated remote identifier.
-    if path.suffix == '.plist' and same_udid(path.stem.removeprefix('remote_'), expected):
-        return value
-    return None
+    return value
 
 
-def matching_record(records, expected, *, require_peer):
+def matching_record(records, expected):
     for path in sorted(records.glob('remote_*.plist')):
-        if not same_udid(path.stem.removeprefix('remote_'), expected):
-            continue
-        value = remote_record(path, expected, require_peer=require_peer)
+        value = remote_record(path, expected, require_peer=False)
         if value is not None and remote_key_matches(value):
             return path, value
     return None
@@ -243,48 +261,88 @@ def wifi_guest(step, expected):
     from pymobiledevice3.common import get_home_folder
 
     records = get_home_folder()
-    existing = matching_record(records, expected, require_peer=False)
-    if existing:
-        return remote_metadata(*existing)
     if step == 'wifi-existing':
+        existing = matching_record(records, expected)
+        if existing:
+            return remote_metadata(*existing)
         raise SetupError(26)
-    staged_records = Path('/mnt/lb-pair/.pymobiledevice3')
-    verified = matching_record(staged_records, expected, require_peer=True)
-    if verified is None:
-        has_records = any(staged_records.glob('remote_*.plist'))
-        raise SetupError(23 if has_records else 26)
-    path, value = verified
-    target = records / path.name
-    if any(same_udid(path.stem.removeprefix('remote_'), expected) for path in records.glob('remote_*.plist')):
-        # A damaged or outdated existing credential is left intact for manual recovery.
+
+    staged = list(Path(f'{GUEST_WIFI_HOME}/.pymobiledevice3').iterdir())
+    if not staged:
         raise SetupError(26)
-    with tempfile.NamedTemporaryFile(dir=records, prefix='.setup-', delete=False) as stream:
-        temporary = Path(stream.name)
+    if len(staged) != 1:
+        raise SetupError(23)
+    path = staged[0]
+    serial = path.stem.removeprefix('remote_')
+    if canonical_udid(serial) is None or (expected and not same_udid(serial, expected)):
+        raise SetupError(23)
+    value = remote_record(path, serial, require_peer=True)
+    if value is None or not remote_key_matches(value):
+        raise SetupError(23)
+    # Pair-Verify needs the exact host identity registered during the PIN handshake.
+    host_identifier = value.get('host_identifier')
+    host_alt_irk = value.get('host_alt_irk')
+    if not isinstance(host_identifier, str) or not isinstance(host_alt_irk, bytes) or len(host_alt_irk) != 16:
+        raise SetupError(23)
     try:
-        shutil.copyfile(path, temporary)
-        os.link(temporary, target)
+        host_id = UUID(host_identifier)
+    except ValueError:
+        raise SetupError(23) from None
+    if host_id.version != 4:
+        raise SetupError(23)
+    if matching_record(records, serial):
+        raise SetupError(29)
+    if any(same_udid(old.stem.removeprefix('remote_'), serial) for old in records.glob('remote_*.plist')):
+        raise SetupError(26)
+
+    stream = tempfile.NamedTemporaryFile(dir=records, prefix='.setup-', delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            plistlib.dump(value, stream)
+        os.link(temporary, records / path.name)
     finally:
         temporary.unlink(missing_ok=True)
     return remote_metadata(path, value)
 
 
+async def wifi_pair_host():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from pymobiledevice3.remote.tunnel_service import PairableHostInfo, serve_pairable_host
+
+    # The default host ID is derived from the hostname. A fresh ID lets the device
+    # start Pair-Setup and protects its existing pairing with this host.
+    host = PairableHostInfo(name=WIFI_HOST_NAME, identifier=str(uuid4()).upper())
+    await serve_pairable_host(
+        host, timeout=WIFI_TIMEOUT, ed25519_private_key=Ed25519PrivateKey.generate(),
+        pin_callback=lambda pin: print(f'Enter this code on your device: {pin}', flush=True),
+    )
+
+
 def wifi_pair(root, expected):
-    if not expected:
-        raise SetupError(23)
-    try:
-        return guest_confirmation('wifi-existing', expected, status_on_failure=22)
-    except SetupError as error:
-        if error.status != 26:
-            raise
+    if expected:
+        try:
+            return guest_confirmation('wifi-existing', expected, status_on_failure=22)
+        except SetupError as error:
+            if error.status != 26:
+                raise
     if not sys.stdout.isatty():
         raise SetupError(27)
     with tempfile.TemporaryDirectory(prefix='.wifi-', dir=root) as tmp:
         # An existing legacy cache takes precedence over XDG in this guest library.
         (Path(tmp) / '.pymobiledevice3').mkdir(mode=0o700)
-        binds = (f'{tmp}:/mnt/lb-pair',)
-        command = guest('env', 'HOME=/mnt/lb-pair', 'PYTHONUNBUFFERED=1', 'NO_COLOR=1', 'TERM=dumb',
-                        '/opt/location-bridge/bin/pymobiledevice3', 'remote', 'pair-host',
-                        '--name', 'Location Bridge', '--timeout', '120', binds=binds)
+        binds = (f'{tmp}:{GUEST_WIFI_HOME}',)
+        command = guest('env', '-u', 'SUDO_USER', '-u', 'SUDO_UID', '-u', 'SUDO_GID',
+                        f'HOME={GUEST_WIFI_HOME}', f'XDG_DATA_HOME={GUEST_WIFI_HOME}',
+                        GUEST_PYTHON, GUEST_SETUP, 'wifi-pair-host', '', binds=binds)
+        print(
+            'Wi-Fi pairing requires iOS or iPadOS 27 or later.\n'
+            'Enable Developer Mode in Settings > Privacy & Security and restart the device if prompted.\n'
+            'Connect it to the same Wi-Fi network as this Android device.\n'
+            f'Open Settings > Developer > Paired Macs > Other Devices, tap {WIFI_HOST_NAME}, then Pair.\n'
+            f'Waiting up to {WIFI_TIMEOUT} seconds for pairing. Enter the PIN shown here on the device.',
+            flush=True,
+        )
         displayed_pin = False
         with subprocess.Popen(['timeout', '-k', '3', '150', *command],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -294,7 +352,7 @@ def wifi_pair(root, expected):
                 if match and not displayed_pin:
                     print('Location Bridge PIN:', match[1], flush=True)
                     displayed_pin = True
-            if proc.wait() != 0:
+            if proc.wait() != 0 or not displayed_pin:
                 raise SetupError(26 if displayed_pin else 27)
         return guest_confirmation('wifi-import', expected, status_on_failure=26, binds=binds)
 
@@ -311,6 +369,9 @@ def main(action, expected):
         return
     if action in ('wifi-existing', 'wifi-import'):
         print(json.dumps(wifi_guest(action, expected)))
+        return
+    if action == 'wifi-pair-host':
+        asyncio.run(wifi_pair_host())
         return
 
     root = Path.home() / 'location-bridge'
@@ -332,7 +393,7 @@ def main(action, expected):
         confirmed = usb_pair(root, expected)
         transport = 'usb'
     elif action == 'wifi_pair':
-        confirmed = wifi_pair(root, expected or config.get('udid', ''))
+        confirmed = wifi_pair(root, expected)
         transport = 'wifi'
     else:
         raise SetupError(23)

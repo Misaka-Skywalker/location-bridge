@@ -24,6 +24,7 @@ import android.widget.Toast;
 
 /** Guided setup. Operations remain in Termux; this screen does not store device identifiers. */
 public final class SetupActivity extends Activity {
+    static final String OPEN_COMPONENTS = "open_components";
     private static final int BG=0xff101820, FG=0xffe9f2f4, MUTED=0xffb8c7cc;
     private static final String COMMAND="mkdir -p ~/.termux && touch ~/.termux/termux.properties && sed -i -e '/^[[:space:]]*allow-external-apps[[:space:]]/d' -e '/^[[:space:]]*allow-external-apps[=:]/d' ~/.termux/termux.properties && printf '\\nallow-external-apps=true\\n' >> ~/.termux/termux.properties && if command -v termux-reload-settings >/dev/null 2>&1; then termux-reload-settings; fi";
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -39,6 +40,7 @@ public final class SetupActivity extends Activity {
         super.onCreate(state); Language.init(this);
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         if(state!=null) { step=state.getInt("step",0); udid=state.getString("udid",""); }
+        else if (getIntent().getBooleanExtra(OPEN_COMPONENTS,false)) step=3;
         showStep();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -103,8 +105,11 @@ public final class SetupActivity extends Activity {
         scroll.addView(body); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=new LinearLayout(this); nav.setPadding(dp(12),dp(4),dp(12),dp(8)); nav.setGravity(Gravity.CENTER);
         if(step>0) { Button back=new Button(this); back.setAllCaps(false); back.setText(setupText(SetupText.Key.BACK)); back.setOnClickListener(v->{saveTarget(); step--;showStep();}); nav.addView(back,new LinearLayout.LayoutParams(0,-2,1)); }
-        nextButton=new Button(this); nextButton.setAllCaps(false); nextButton.setText(setupText(step==3?SetupText.Key.RETURN_HOME:SetupText.Key.NEXT)); nextButton.setOnClickListener(v->{saveTarget();if(step==3) finish();else {step++;showStep();}}); nav.addView(nextButton,new LinearLayout.LayoutParams(0,-2,1));
+        nextButton=new Button(this); nextButton.setAllCaps(false); nextButton.setText(setupText(step==3?exitLabel():SetupText.Key.NEXT)); nextButton.setOnClickListener(v->{saveTarget();if(step==3) finish();else {step++;showStep();}}); nav.addView(nextButton,new LinearLayout.LayoutParams(0,-2,1));
         root.addView(nav); setContentView(root); refreshStatus();
+    }
+    private SetupText.Key exitLabel() {
+        return getIntent().hasExtra(OPEN_COMPONENTS) ? SetupText.Key.DONE : SetupText.Key.RETURN_HOME;
     }
     private void saveTarget() { if(target!=null) udid=target.getText().toString().trim(); }
     private void run(String action) {
@@ -146,7 +151,7 @@ public final class SetupActivity extends Activity {
             wifiButton.setVisibility(flow.installed?View.VISIBLE:View.GONE);
             installButton.setEnabled(flow.canInstall());
             usbButton.setEnabled(flow.canPair()); wifiButton.setEnabled(flow.canPair());
-            nextButton.setText(setupText(flow.completed()?SetupText.Key.DONE:SetupText.Key.RETURN_HOME));
+            nextButton.setText(setupText(flow.completed()?SetupText.Key.DONE:exitLabel()));
         } else return;
         if(!value.contentEquals(status.getText())) status.setText(value);
     }

@@ -99,6 +99,11 @@ final class McduPanel extends LinearLayout {
             left.setContentDescription(l);right.setContentDescription(r);leftKey.setContentDescription(l);rightKey.setContentDescription(r);
         }
     }
+    Button actionKey(String label,Runnable action) {
+        Button button=key(label,label,action);
+        button.setMinHeight(dp(48));
+        return button;
+    }
     private Button key(String label,String description,Runnable action){
         Button b=new Button(getContext());b.setText(label);b.setTextSize(13);b.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
         b.setAllCaps(false);b.setTextColor(WHITE);b.setContentDescription(description);b.setPadding(0,0,0,0);b.setMinWidth(0);b.setMinimumWidth(0);

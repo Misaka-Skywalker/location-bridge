@@ -80,10 +80,12 @@ public final class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(McduPanel.BODY);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout deviceActions=new LinearLayout(this);
         if (!AuthProtocol.isHex64(getSharedPreferences(PREFS,MODE_PRIVATE).getString(TOKEN,null))) {
-            Button setup=new Button(this); setup.setAllCaps(false); setup.setText(setupText(SetupText.Key.TITLE));
-            setup.setOnClickListener(v->openSetup()); root.addView(setup,new LinearLayout.LayoutParams(-1,-2));
+            deviceActions.addView(panel.actionKey(setupText(SetupText.Key.TITLE),this::openSetup),new LinearLayout.LayoutParams(0,-2,1));
         }
+        deviceActions.addView(panel.actionKey(setupText(SetupText.Key.PAIR_NEW),this::openPairDevice),new LinearLayout.LayoutParams(0,-2,1));
+        root.addView(deviceActions,new LinearLayout.LayoutParams(-1,-2));
         root.addView(panel.pageBar,new LinearLayout.LayoutParams(-1,-2));
         setContentView(root);
         // Respect status/navigation bars on devices enforcing edge-to-edge layouts.
@@ -245,6 +247,7 @@ public final class MainActivity extends Activity {
         }
     }
     private String setupText(SetupText.Key key) { return SetupText.get(Language.code(),key); }
+    private void openPairDevice() { startActivity(new Intent(this,PairDeviceActivity.class)); }
     private void openSetup() { getSharedPreferences("setup_wizard",MODE_PRIVATE).edit().putBoolean("active",true).apply(); startActivity(new Intent(this,SetupActivity.class)); }
     private void openTermux() {
         Intent terminal=getPackageManager().getLaunchIntentForPackage("com.termux");
@@ -312,7 +315,7 @@ public final class MainActivity extends Activity {
                 if(device!=null && device.id!=null && !device.id.isEmpty() && (device.usb || device.wifi)) paired.add(device);
             String[] labels=new String[paired.size()]; fillTargetLabels(paired,labels);
             android.app.AlertDialog.Builder builder=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.PAIRED))
-                .setPositiveButton(pickerText(TargetPickerText.Key.ADD_DEVICE),(d,w)->openSetup())
+                .setPositiveButton(pickerText(TargetPickerText.Key.ADD_DEVICE),(d,w)->openPairDevice())
                 .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null);
             if(labels.length==0) builder.setMessage(pickerText(TargetPickerText.Key.NO_PAIRED));
             else builder.setMessage(android.text.TextUtils.join("\n\n",labels));
@@ -345,7 +348,7 @@ public final class MainActivity extends Activity {
             if(!active.isEmpty() || legacyActive) { showActiveTargets(active,stoppable,legacyActive?phase:null); return; }
             if(choices.isEmpty()) {
                 pickerDialog=pickerBuilder().setMessage(pickerText(TargetPickerText.Key.EMPTY))
-                    .setPositiveButton(pickerText(TargetPickerText.Key.SETUP),(d,w)->openSetup())
+                    .setPositiveButton(setupText(SetupText.Key.PAIR_NEW),(d,w)->openPairDevice())
                     .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
                 return;
             }

@@ -164,10 +164,11 @@ class SetupEnvironmentTests(unittest.TestCase):
         self.assertFalse((self.bridge / 'bridge-config.json').exists())
         self.assertEqual(result.stdout, '')
 
-    def test_wifi_without_explicit_or_saved_target_cannot_start_pairing(self):
+    def test_wifi_without_udid_still_requires_a_foreground_terminal(self):
         result = self.invoke('wifi_pair')
-        self.assertEqual(result.returncode, 23)
-        self.assertFalse(any('pair-host' in call for call in self.logged()))
+        self.assertEqual(result.returncode, 27)
+        self.assertFalse(any('wifi-pair-host' in call for call in self.logged()))
+        self.assertEqual(result.stdout, '')
 
     def test_install_reports_package_failure_without_deploying(self):
         result = self.invoke(SETUP_TEST_APT_EXIT='100')
@@ -233,6 +234,30 @@ class RemotePairingTests(unittest.TestCase):
         spec.loader.exec_module(setup_target)
         return setup_target
 
+    def write_remote_record(self, folder, udid, **changes):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        key = Ed25519PrivateKey.generate()
+        data = {
+            'private_key': key.private_bytes_raw(), 'public_key': key.public_key().public_bytes_raw(),
+            'peer_alt_irk': b'3' * 16, 'host_alt_irk': b'4' * 16,
+            'host_identifier': '256D8FB1-C3AE-4B48-89A4-BEF5691D9765',
+            'remote_unlock_host_key': '',
+            'peer_udid': udid, 'peer_model': 'iPad16,4', 'peer_name': 'Navigation iPad',
+        }
+        data.update(changes)
+        path = folder / f'remote_{udid}.plist'
+        path.write_bytes(plistlib.dumps(data))
+        return path
+
+    def import_wifi_record(self, setup_target, records, staged, expected=''):
+        modules = {'pymobiledevice3.common': SimpleNamespace(get_home_folder=lambda: records)}
+        def guest_path(path):
+            return staged if path == '/mnt/lb-pair/.pymobiledevice3' else Path(path)
+
+        with patch.dict(sys.modules, modules), patch.object(setup_target, 'Path', side_effect=guest_path):
+            return setup_target.wifi_guest('wifi-import', expected)
+
     def test_pair_host_record_requires_exact_identity_and_mobile_model(self):
         setup_target = self.load_target()
         with tempfile.TemporaryDirectory() as temp:
@@ -251,6 +276,33 @@ class RemotePairingTests(unittest.TestCase):
             ):
                 record.write_bytes(plistlib.dumps(invalid))
                 self.assertIsNone(setup_target.remote_record(record, 'device-123', require_peer=True))
+
+    def test_usb_pair_checks_host_role_only_when_usb_list_is_empty(self):
+        module = self.load_target()
+        path = '/dev/bus/usb/001/002'
+        root = Path('setup-test')
+        for initial, role, candidates, expected in [
+            ([path], None, [], path),
+            ([], 'host', [path], path),
+            ([], 'adb_active', [], None),
+            ([], 'permission_required', [], None),
+            ([], 'host', [path, '/dev/bus/usb/001/003'], None),
+            ([path, '/dev/bus/usb/001/003'], None, [], None),
+        ]:
+            with self.subTest(initial=initial, role=role, candidates=candidates):
+                reply = SimpleNamespace(returncode=0, stdout=json.dumps(initial))
+                probe = AsyncMock(return_value={'result': role, 'devices': candidates})
+                with patch.object(module, 'run', return_value=reply), patch.object(module, 'source_key', return_value='key'), patch('bridge_usb.request', probe):
+                    if expected is None:
+                        with self.assertRaises(module.SetupError) as error:
+                            module.only_usb_path(root)
+                        self.assertEqual(error.exception.status, 24)
+                    else:
+                        self.assertEqual(module.only_usb_path(root), expected)
+                    if not initial:
+                        probe.assert_awaited_once_with('key', operation='auto')
+                    else:
+                        probe.assert_not_awaited()
 
     def test_usb_pair_checks_the_actual_device_and_durable_lockdown_record(self):
         setup_target = self.load_target()
@@ -322,7 +374,147 @@ class RemotePairingTests(unittest.TestCase):
                              'model': 'iPad16,4', 'usb': True}],
             })
 
-    def test_wifi_shows_only_the_pin_and_imports_from_the_attempt_directory(self):
+    def test_wifi_pair_with_empty_input_preserves_default_and_adds_second_target(self):
+        setup_target = self.load_target()
+        old = '00112233-0123456789ABCDEF'
+        new = 'aabbccddfedcba9876543210'
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bridge = home / 'location-bridge'
+            bridge.mkdir()
+            config = bridge / 'bridge-config.json'
+            config.write_text(json.dumps({'udid': old, 'custom': True,
+                                          'targets': [{'id': old, 'name': 'Old iPad', 'wifi': True}]}))
+
+            def pair_for_input(root, expected):
+                if expected == old:
+                    return {'id': old, 'name': 'Old iPad', 'model': 'iPad14,1'}
+                return {'id': new, 'name': 'New iPad', 'model': 'iPad16,4'}
+
+            with patch.object(Path, 'home', return_value=home), \
+                    patch.object(setup_target, 'run', return_value=SimpleNamespace(returncode=0)), \
+                    patch.object(setup_target, 'wifi_pair', side_effect=pair_for_input):
+                setup_target.main('wifi_pair', '')
+
+            self.assertEqual(json.loads(config.read_text()), {
+                'udid': old, 'custom': True,
+                'targets': [{'id': old, 'name': 'Old iPad', 'wifi': True},
+                            {'id': 'AABBCCDD-FEDCBA9876543210', 'name': 'New iPad',
+                             'model': 'iPad16,4', 'wifi': True}],
+            })
+
+    @unittest.skipUnless(importlib.util.find_spec('cryptography'), 'guest crypto dependency unavailable')
+    def test_wifi_import_uses_only_the_new_credential_and_preserves_the_old_one(self):
+        setup_target = self.load_target()
+        with tempfile.TemporaryDirectory() as tmp:
+            records = Path(tmp) / 'real'
+            staged = Path(tmp) / 'staged'
+            records.mkdir()
+            staged.mkdir()
+            old = self.write_remote_record(records, '00112233-0123456789ABCDEF')
+            new = self.write_remote_record(staged, 'aabbccdd-fedcba9876543210', peer_model='iPhone18,1')
+            original = old.read_bytes()
+
+            self.assertEqual(self.import_wifi_record(setup_target, records, staged), {
+                'id': 'aabbccdd-fedcba9876543210', 'name': 'Navigation iPad', 'model': 'iPhone18,1',
+            })
+            self.assertEqual(old.read_bytes(), original)
+            self.assertEqual((records / new.name).read_bytes(), new.read_bytes())
+            self.assertEqual((records / new.name).stat().st_mode & 0o777, 0o600)
+            self.assertEqual({path.name for path in records.iterdir()}, {old.name, new.name})
+
+    @unittest.skipUnless(importlib.util.find_spec('cryptography'), 'guest crypto dependency unavailable')
+    def test_wifi_import_fails_closed_on_ambiguous_or_invalid_credentials(self):
+        setup_target = self.load_target()
+        first = '00112233-0123456789ABCDEF'
+        second = 'AABBCCDD-FEDCBA9876543210'
+        for label, expected, entries, status in (
+            ('no record', first, [], 26),
+            ('more than one candidate', first, [(first, {}), (second, {})], 23),
+            ('different requested device', first, [(second, {})], 23),
+            ('filename and peer disagree', '', [(first, {'peer_udid': second})], 23),
+            ('wrong device type', '', [(first, {'peer_model': 'AppleTV16,1'})], 23),
+            ('mismatched Ed25519 key', '', [(first, {'public_key': b'1' * 32})], 23),
+            ('missing usable host identifier', '', [(first, {'host_identifier': ''})], 23),
+            ('missing host identity key', '', [(first, {'host_alt_irk': b''})], 23),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                records = Path(tmp) / 'real'
+                staged = Path(tmp) / 'staged'
+                records.mkdir()
+                staged.mkdir()
+                for udid, changes in entries:
+                    self.write_remote_record(staged, udid, **changes)
+                with self.assertRaises(setup_target.SetupError) as error:
+                    self.import_wifi_record(setup_target, records, staged, expected)
+                self.assertEqual(error.exception.status, status)
+                self.assertEqual(list(records.iterdir()), [])
+
+    @unittest.skipUnless(importlib.util.find_spec('cryptography'), 'guest crypto dependency unavailable')
+    def test_wifi_import_rejects_a_different_credential_for_existing_device(self):
+        setup_target = self.load_target()
+        with tempfile.TemporaryDirectory() as tmp:
+            records = Path(tmp) / 'real'
+            staged = Path(tmp) / 'staged'
+            records.mkdir()
+            staged.mkdir()
+            old = self.write_remote_record(records, '00112233-0123456789ABCDEF')
+            self.write_remote_record(staged, '001122330123456789abcdef')
+            original = old.read_bytes()
+
+            with self.assertRaises(setup_target.SetupError) as error:
+                self.import_wifi_record(setup_target, records, staged, '00112233-0123456789ABCDEF')
+            self.assertEqual(error.exception.status, 29)
+            self.assertEqual(list(records.iterdir()), [old])
+            self.assertEqual(old.read_bytes(), original)
+
+            old.write_bytes(b'invalid plist')
+            with self.assertRaises(setup_target.SetupError) as damaged:
+                self.import_wifi_record(setup_target, records, staged)
+            self.assertEqual(damaged.exception.status, 26)
+            self.assertEqual(list(records.iterdir()), [old])
+            self.assertEqual(old.read_bytes(), b'invalid plist')
+
+    @unittest.skipUnless(importlib.util.find_spec('cryptography'), 'guest crypto dependency unavailable')
+    def test_wifi_explicit_target_reuses_a_verified_existing_record(self):
+        setup_target = self.load_target()
+        udid = '00112233-0123456789ABCDEF'
+        with tempfile.TemporaryDirectory() as tmp:
+            records = Path(tmp)
+            self.write_remote_record(records, udid)
+            modules = {'pymobiledevice3.common': SimpleNamespace(get_home_folder=lambda: records)}
+
+            def confirm(step, expected, *, status_on_failure):
+                return setup_target.wifi_guest(step, expected)
+
+            with patch.dict(sys.modules, modules), patch.object(setup_target, 'guest_confirmation', side_effect=confirm), \
+                    patch.object(setup_target.subprocess, 'Popen', side_effect=AssertionError('Unexpected new pairing')):
+                self.assertEqual(setup_target.wifi_pair(records, udid.lower()), {
+                    'id': udid, 'name': 'Navigation iPad', 'model': 'iPad16,4',
+                })
+
+    @unittest.skipUnless(importlib.util.find_spec('cryptography'), 'guest crypto dependency unavailable')
+    def test_wifi_pair_host_uses_a_fresh_identifier_for_each_attempt(self):
+        setup_target = self.load_target()
+        host_ids = []
+
+        async def serve_host(host, *, pin_callback, ed25519_private_key, timeout):
+            self.assertEqual(host.name, 'Location Bridge')
+            self.assertEqual(timeout, 120)
+            self.assertEqual(len(ed25519_private_key.private_bytes_raw()), 32)
+            host_ids.append(host.identifier)
+            pin_callback('123456')
+
+        modules = {'pymobiledevice3.remote.tunnel_service': SimpleNamespace(
+            PairableHostInfo=SimpleNamespace, serve_pairable_host=serve_host)}
+        stream = io.StringIO()
+        with patch.dict(sys.modules, modules), redirect_stdout(stream):
+            setup_target.main('wifi-pair-host', '')
+            setup_target.main('wifi-pair-host', '')
+        self.assertEqual(len(set(host_ids)), 2)
+        self.assertEqual(stream.getvalue().splitlines(), ['Enter this code on your device: 123456'] * 2)
+
+    def test_wifi_shows_only_progress_and_one_pin_then_imports_the_attempt(self):
         setup_target = self.load_target()
         process = MagicMock()
         process.__enter__.return_value = process
@@ -344,12 +536,20 @@ class RemotePairingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(terminal), \
                 patch.object(setup_target, 'guest_confirmation',
-                             side_effect=[setup_target.SetupError(26), paired]) as verify, \
+                             return_value=paired) as verify, \
                 patch.object(setup_target.subprocess, 'Popen', side_effect=start_pair) as start:
-            self.assertEqual(setup_target.wifi_pair(Path(tmp), 'device-123'), paired)
-        self.assertEqual(terminal.getvalue(), 'Location Bridge PIN: 123456\n')
+            self.assertEqual(setup_target.wifi_pair(Path(tmp), ''), paired)
+        output = terminal.getvalue()
+        self.assertIn('Developer Mode', output)
+        self.assertIn('Paired Macs', output)
+        self.assertIn('Other Devices', output)
+        self.assertIn('Location Bridge PIN: 123456\n', output)
+        self.assertNotIn('234567', output)
+        self.assertNotIn('Advertising Location Bridge', output)
+        self.assertNotIn('Pairing record written to', output)
         command = start.call_args.args[0]
         self.assertIn('HOME=/mnt/lb-pair', command)
-        self.assertIn('pair-host', command)
-        self.assertEqual(verify.call_args.args, ('wifi-import', 'device-123'))
+        self.assertIn('wifi-pair-host', command)
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args, ('wifi-import', ''))
         self.assertTrue(verify.call_args.kwargs['binds'][0].endswith(':/mnt/lb-pair'))

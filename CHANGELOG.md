@@ -2,6 +2,12 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 0.8.1
+
+- Added **Pair new device** to the home screen. Choose USB or Wi-Fi directly. The paired-device list opens the same screen.
+- USB pairing can now ask Android to take the host role when the cable is connected and the device is missing from the USB list. An active USB debugging connection takes priority.
+- Fixed Wi-Fi pairing with a second iPad or iPhone. Entering the six-digit code on the new device identifies the receiver. Existing pairing records and the default target are preserved.
+
 ## 0.8.0
 
 - Added an on-demand Point Nemo circle to test a USB or Wi-Fi link. The home screen reports how many selected receivers completed the test.
