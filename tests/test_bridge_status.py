@@ -93,7 +93,7 @@ class StatusCommandTests(unittest.TestCase):
         state={'run_id':info['run_id'],'updated_monotonic':100,'state':'running','connected':True,'last_source':'fused'}
         view=bs.make_status(info,state,None,phase='connecting',issue='none',now=101,utc_ms=1000)
         text=bs.brief(view)
-        self.assertIn('iPad 已连接（USB）',text)
+        self.assertIn('目标设备 已连接（USB）',text)
         self.assertIn('系统融合',text)
         self.assertNotIn('none',text)
         state['state']='stale'

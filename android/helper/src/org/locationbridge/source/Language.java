@@ -1,16 +1,23 @@
 package org.locationbridge.source;
 
 import android.content.Context;
+import java.util.Locale;
 
-/** Centralized UI translations; Chinese is the default for existing installations. */
+/** Instrument language selection is shared with the services that post notifications. */
 final class Language {
-    private static final String PREFS = "location_bridge_language", KEY = "language";
-    private static boolean english;
-    static void init(Context context) { english = "en".equals(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "zh")); }
-    static void set(Context context, boolean value) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, value ? "en" : "zh").apply();
-        english = value;
+    private static final String PREFS="location_bridge_language", KEY="language";
+    private static volatile String selected="zh";
+
+    static void init(Context context) {
+        String saved=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getString(KEY,null);
+        selected=LanguageCatalog.resolve(saved,context.getResources().getConfiguration().getLocales().get(0));
     }
-    static boolean isEnglish() { return english; }
-    static String tr(String chinese) { return LanguageCatalog.translate(chinese, english); }
+    static void set(Context context,int index) {
+        String code=LanguageCatalog.codeAt(index);
+        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().putString(KEY,code).apply();
+        selected=code;
+    }
+    static String code() { return selected; }
+    static Locale locale() { return "zh".equals(selected)?Locale.SIMPLIFIED_CHINESE:Locale.forLanguageTag(selected); }
+    static String tr(String chinese) { return LanguageCatalog.translate(chinese,selected); }
 }

@@ -35,10 +35,7 @@ final class NativeLocationPolicy {
     }
     private static int priority(String source) { return "gps".equals(source)?0:"fused".equals(source)?1:2; }
     private static double distance(Selector.Fix a,Selector.Fix b) {
-        double lat1=Math.toRadians(a.latitude),lat2=Math.toRadians(b.latitude);
-        double dlat=lat2-lat1,dlon=Math.toRadians(b.longitude-a.longitude);
-        double h=Math.sin(dlat/2)*Math.sin(dlat/2)+Math.cos(lat1)*Math.cos(lat2)*Math.sin(dlon/2)*Math.sin(dlon/2);
-        return 2*6_371_000.0*Math.asin(Math.sqrt(Math.max(0,Math.min(1,h))));
+        return Selector.distanceMeters(a.latitude,a.longitude,b.latitude,b.longitude);
     }
     private static boolean plausible(Selector.Fix a,Selector.Fix b) {
         if (b.elapsed <= a.elapsed) return false;

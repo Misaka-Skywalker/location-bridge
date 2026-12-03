@@ -54,6 +54,12 @@ Offline regression tests cover a one-hour synthetic track, growing uncertainty, 
 
 Root access is not required. The helper does not invoke `su` or modify a vendor HAL. The core has not been tested on a Redmi K60 Pro, and the same sensor availability, accuracy or performance should not be assumed across models.
 
+## Checking ground speed during GNSS outages
+
+Version 0.6.4 compares INS displacement with time-matched fused or network fixes. Each provider has its own history. Repeated coordinates do not count. A substantial discrepancy over one interval can trigger **CHECK INS GS** when both fixes report horizontal accuracy within 150 m. When two successive intervals and their combined span disagree in the same direction beyond the position and speed margins, the panel shows **INS GS DISAGREE** and displays `---` for INS ground speed. Logs keep the raw speed and record `speed_check` as `no_alert`, `check`, or `disagree`. An independent speed check requires external observations.
+
+After a sustained discrepancy, the helper can resume propagation with a fresh fused velocity when both endpoints report precise moving speeds and tracks consistent with the observed displacement. The log records the measurement time in `fused_velocity_update_ns`. A velocity update preserves the INS position, GNSS alignment time and accumulated position uncertainty. A qualifying GNSS alignment restores both position and velocity.
+
 ## Flight test logs
 
 Choose **SETUP → Test logs → Start recording**. The panel shows **TEST LOG RECORDING**. The Android foreground location service can record with the screen off and with Termux and the iPad disconnected. To finish, use **Stop recording**, then **Export a saved log**. Choose the session time and save location. Each start creates a separate file. Allow sufficient battery and free storage for the session.

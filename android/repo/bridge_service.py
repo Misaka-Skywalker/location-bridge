@@ -569,7 +569,7 @@ async def supervise(args, info):
     try:
         if args.mode == 'fusion':
             helper_key = fusion_key(read_json(TASK / 'source-config.json'))
-        set_state('正在连接 iPad。')
+        set_state('正在连接目标设备。')
         try: await bounded('termux-wake-lock', timeout=5)
         except (OSError, asyncio.TimeoutError): set_state('无法取得唤醒锁，后台运行可能中断。')
         bind = []; env = []
@@ -579,7 +579,7 @@ async def supervise(args, info):
             if status_key:
                 import bridge_usb
                 status_issue = 'usb_role'; status_wakeup.set()
-                set_state('正在检查是否已连接 iPad USB。')
+                set_state('正在检查是否已连接 目标设备 USB。')
                 try:
                     role = await bridge_usb.request(status_key, operation='auto', stop_requested=stopped)
                 except (OSError, ValueError, asyncio.TimeoutError):
@@ -592,7 +592,7 @@ async def supervise(args, info):
             info['transport'] = transport
             atomic_json(APP / 'current.json', info)
             status_issue = 'none'; status_wakeup.set()
-            if transport == 'wifi': set_state('未识别到 iPad USB 设备；正在通过 Wi-Fi 连接。')
+            if transport == 'wifi': set_state('未识别到 目标设备 USB 设备；正在通过 Wi-Fi 连接。')
         if transport == 'usb':
             prepare_socket(sock)
             async def list_usb(timeout=15):
@@ -605,7 +605,7 @@ async def supervise(args, info):
             if not devices and status_key:
                 import bridge_usb
                 status_issue = 'usb_role'; status_wakeup.set()
-                set_state('正在检查 USB 控制权；请保持 iPad 连接。')
+                set_state('正在检查 USB 控制权；请保持目标设备连接。')
                 try:
                     role = await bridge_usb.request(status_key, stop_requested=stopped)
                 except (OSError, ValueError, asyncio.TimeoutError):
@@ -628,7 +628,7 @@ async def supervise(args, info):
             if stopped(): raise InterruptedError('已停止')
             if len(devices) != 1 or not isinstance(devices[0], str) or not re.fullmatch(r'/dev/bus/usb/\d+/\d+', devices[0]):
                 status_issue = 'usb_missing'
-                raise RuntimeError('未找到唯一 USB 设备；请连接 iPad，设置 USB 控制权为本机并打开 OTG。')
+                raise RuntimeError('未找到唯一 USB 设备；请连接目标设备，设置 USB 控制权为本机并打开 OTG。')
             # Remove only an old pidfile after confirming there is no live service socket.
             with contextlib.suppress(FileNotFoundError): pidfile.unlink()
             status_issue = 'waiting_usb'; status_wakeup.set()
@@ -738,7 +738,7 @@ async def supervise(args, info):
                 try: await asyncio.wait_for(worker.wait(), 10)
                 except asyncio.TimeoutError:
                     worker.kill(); await worker.wait()
-                set_state('工作进程被强制结束；清除状态未知，请在 iPad 上检查。')
+                set_state('工作进程被强制结束；清除状态未知，请在目标设备上检查。')
     except (OSError, ValueError, RuntimeError, asyncio.TimeoutError, InterruptedError) as exc:
         if not isinstance(exc, InterruptedError):
             final_phase = 'error'

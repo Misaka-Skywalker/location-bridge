@@ -6,6 +6,7 @@ import java.util.ArrayDeque;
 final class DeadReckoning {
     private static final long S=1_000_000_000L, GNSS_FRESH=1_500_000_000L;
     private static final long MAX_GAP=250_000_000L, MAX_SENSOR_AGE=500_000_000L;
+    private static final long VELOCITY_AID_WINDOW=100_000_000L;
     // Cover the delayed GNSS replay window on devices delivering up to 200 Hz.
     private static final long HISTORY_WINDOW = 2*S;
     private static final int MAX_HISTORY_FRAMES = 512;
@@ -20,14 +21,17 @@ final class DeadReckoning {
         final double predictionAgeMillis;
         final boolean accelerationCoasting;
         final long accelerationCoastedMillis;
+        final String speedCheck;
+        final long velocityAidElapsed;
         Prediction(double latitude,double longitude,double uncertaintyMeters,double speedMetersPerSecond,
                    double bearingDegrees,long elapsed,long anchorElapsed,long timestampMillis,double predictionAgeMillis,
-                   boolean accelerationCoasting,long accelerationCoastedMillis) {
+                   boolean accelerationCoasting,long accelerationCoastedMillis,String speedCheck,long velocityAidElapsed) {
             this.latitude=latitude; this.longitude=longitude; this.uncertaintyMeters=uncertaintyMeters;
             this.speedMetersPerSecond=speedMetersPerSecond; this.bearingDegrees=bearingDegrees;
             this.elapsed=elapsed; this.anchorElapsed=anchorElapsed; this.timestampMillis=timestampMillis;
             this.predictionAgeMillis=predictionAgeMillis;
             this.accelerationCoasting=accelerationCoasting; this.accelerationCoastedMillis=accelerationCoastedMillis;
+            this.speedCheck=speedCheck; this.velocityAidElapsed=velocityAidElapsed;
         }
     }
     static final class Deviation {
@@ -47,11 +51,20 @@ final class DeadReckoning {
         }
     }
     private static final class Position {
-        final long time; final double lat,lon;
-        Position(long time,double lat,double lon) {this.time=time;this.lat=lat;this.lon=lon;}
+        final long time; final double lat,lon,eastVelocity,northVelocity;
+        Position(long time,double lat,double lon,double eastVelocity,double northVelocity) {
+            this.time=time;this.lat=lat;this.lon=lon;this.eastVelocity=eastVelocity;this.northVelocity=northVelocity;
+        }
+    }
+    private static final class VelocityAid {
+        final long time; final double east,north;
+        VelocityAid(long time,double east,double north) {this.time=time;this.east=east;this.north=north;}
     }
     private final ArrayDeque<Frame> history=new ArrayDeque<>();
     private final ArrayDeque<Position> positions=new ArrayDeque<>();
+    private final InertialSpeedCheck speedCheck=new InertialSpeedCheck();
+    private long velocityAidElapsed;
+    private VelocityAid pendingAid;
     private long lastFrame, historyCutoff, lastDisturbance, coastedNanos;
     private Selector.Fix origin;
     private long lastAcceptedAnchor, lastSensor;
@@ -92,8 +105,9 @@ final class DeadReckoning {
         anchorSpeed=stationary?0:speed;anchorSpeedAccuracy=speedAccuracy+(stationary?speed:0);
         anchorBearingAccuracy=stationary?0:bearingAccuracy;anchorGrowthScale=currentGrowthScale;
         coasting=false;coastedNanos=0;coastingPositionUncertainty=0;
+        speedCheck.reset();velocityAidElapsed=0;pendingAid=null;
         active=true;status="gnss_fresh";
-        positions.clear();positions.addLast(new Position(lastSensor,latitude,longitude));
+        positions.clear();positions.addLast(new Position(lastSensor,latitude,longitude,velocityEast,velocityNorth));
         Frame previous=null;
         for (Frame frame:history) {
             if (frame.time>gps.elapsed && !integrate(frame,previous)) return false;
@@ -101,6 +115,32 @@ final class DeadReckoning {
         }
         if(next!=null) deviation=next;
         return true;
+    }
+    synchronized void forgetReference(String source) {
+        speedCheck.forget(source);
+        if ("fused".equals(source)) pendingAid=null;
+    }
+    synchronized void observeReference(Selector.Fix fix,double speed,double speedAccuracy,double bearing,
+                                       double bearingAccuracy,long now) {
+        if (!active || !Selector.valid(fix,now) || fix.elapsed-origin.elapsed<=GNSS_FRESH
+                || now-lastSensor>MAX_SENSOR_AGE || now-fix.elapsed>HISTORY_WINDOW) return;
+        Position position=at(fix.elapsed);
+        if (position==null) return;
+        double[] velocity=speedCheck.observe(fix,position.lat,position.lon,speed,speedAccuracy,bearing,bearingAccuracy);
+        if (velocity==null || now-fix.elapsed>VELOCITY_AID_WINDOW
+                || Math.abs(fix.elapsed-lastSensor)>VELOCITY_AID_WINDOW) return;
+        VelocityAid aid=new VelocityAid(fix.elapsed,velocity[0],velocity[1]);
+        if (aid.time>lastSensor) pendingAid=aid;
+        else applyVelocityAid(aid,position);
+    }
+    private void applyVelocityAid(VelocityAid aid,Position measurement) {
+        if (measurement==null) return;
+        // Carry forward the IMU velocity change since the fix. Leave the propagated position and its EPU intact.
+        double east=aid.east+(velocityEast-measurement.eastVelocity);
+        double north=aid.north+(velocityNorth-measurement.northVelocity);
+        if (Math.hypot(east,north)>MAX_SPEED) return;
+        velocityEast=east;velocityNorth=north;velocityAidElapsed=aid.time;
+        speedCheck.reset();
     }
     synchronized boolean acceleration(long elapsed,double accelerationEast,double accelerationNorth,long now) {
         return acceleration(elapsed,accelerationEast,accelerationNorth,Double.NaN,Double.NaN,now);
@@ -136,7 +176,13 @@ final class DeadReckoning {
         if(!active || origin==null) return false;
         if(elapsed<=origin.elapsed) return true;
         if(now<origin.elapsed || elapsed-lastSensor>MAX_GAP) {invalidate("sensor_timing");return false;}
-        return integrate(frame,previous);
+        if (!integrate(frame,previous)) return false;
+        if (pendingAid!=null && pendingAid.time<=elapsed) {
+            VelocityAid aid=pendingAid;
+            pendingAid=null;
+            if (now-aid.time<=VELOCITY_AID_WINDOW) applyVelocityAid(aid,at(aid.time));
+        }
+        return true;
     }
     private static double wrap(double lon) {return ((lon+180)%360+360)%360-180;}
     static double[] offset(double lat,double lon,double east,double north) {
@@ -175,7 +221,7 @@ final class DeadReckoning {
             coastedNanos+=interval;
         }
         coasting=frame.coasting;
-        positions.addLast(new Position(elapsed,latitude,longitude));
+        positions.addLast(new Position(elapsed,latitude,longitude,velocityEast,velocityNorth));
         while(positions.size()>MAX_HISTORY_FRAMES || elapsed-positions.peekFirst().time>HISTORY_WINDOW) positions.removeFirst();
         return true;
     }
@@ -217,7 +263,8 @@ final class DeadReckoning {
         if(origin.timestamp>Long.MAX_VALUE-millis) return null;
         return new Prediction(latitude,longitude,uncertainty(),Math.hypot(velocityEast,velocityNorth),
                 (Math.toDegrees(Math.atan2(velocityEast,velocityNorth))+360)%360,lastSensor,origin.elapsed,
-                origin.timestamp+millis,(lastSensor-origin.elapsed)/1_000_000.0,coasting,coastedNanos/1_000_000L);
+                origin.timestamp+millis,(lastSensor-origin.elapsed)/1_000_000.0,coasting,coastedNanos/1_000_000L,
+                speedCheck.state(now),velocityAidElapsed);
     }
     synchronized Prediction predict(long now) {
         Prediction p=estimate(now);
@@ -230,14 +277,16 @@ final class DeadReckoning {
             if(p.time>time) {
                 if(previous==null || p.time-previous.time>MAX_GAP) return null;
                 double ratio=(time-previous.time)/(double)(p.time-previous.time);
-                return new Position(time,previous.lat+(p.lat-previous.lat)*ratio,wrap(previous.lon+wrap(p.lon-previous.lon)*ratio));
+                return new Position(time,previous.lat+(p.lat-previous.lat)*ratio,wrap(previous.lon+wrap(p.lon-previous.lon)*ratio),
+                        previous.eastVelocity+(p.eastVelocity-previous.eastVelocity)*ratio,
+                        previous.northVelocity+(p.northVelocity-previous.northVelocity)*ratio);
             }
             previous=p;
         }
         if(previous!=null && time>previous.time && time-previous.time<=MAX_GAP) {
             double dt=(time-previous.time)/(double)S;
             double[] p=offset(previous.lat,previous.lon,velocityEast*dt,velocityNorth*dt);
-            return new Position(time,p[0],p[1]);
+            return new Position(time,p[0],p[1],velocityEast,velocityNorth);
         }
         return null;
     }
@@ -255,6 +304,7 @@ final class DeadReckoning {
     synchronized long lastAnchorNanos() {return lastAcceptedAnchor;}
     synchronized void invalidate(String reason) {
         active=false;lastDisturbance=0;historyCutoff=Math.max(historyCutoff,lastFrame);history.clear();positions.clear();
+        speedCheck.reset();velocityAidElapsed=0;pendingAid=null;
         status=reason==null || reason.isEmpty()?"invalidated":reason;
     }
     synchronized void invalidate(String reason,long elapsedNanos) {

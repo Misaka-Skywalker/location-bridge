@@ -267,6 +267,7 @@ public final class LocationService extends Service {
             providerEpochs.put(name,providerEpochs.getOrDefault(name,0L)+1);
             policy.remove(name,now);
             nativeAltitude.remove(name);
+            deadReckoning.forgetReference(name);
             if ("gps".equals(name)) {
                 gnssAltitude.clear();
                 if ("permission_missing".equals(reason)) deadReckoning.invalidate(reason,now);
@@ -362,14 +363,14 @@ public final class LocationService extends Service {
         nativeAltitude.update(name,loc.isMock(),loc.getElapsedRealtimeNanos(),now,
                 loc.getLatitude(),loc.getLongitude(),loc.hasAltitude(),loc.getAltitude(),
                 loc.hasVerticalAccuracy(),loc.getVerticalAccuracyMeters());
+        double speed=loc.hasSpeed()?loc.getSpeed():Double.NaN;
+        double speedAccuracy=loc.hasSpeedAccuracy()?loc.getSpeedAccuracyMetersPerSecond():Double.NaN;
+        double bearing=loc.hasBearing()?loc.getBearing():Double.NaN;
+        double bearingAccuracy=loc.hasBearingAccuracy()?loc.getBearingAccuracyDegrees():Double.NaN;
         if ("gps".equals(name)) {
             gnssAltitude.update(loc.getProvider(), loc.isMock(), loc.getElapsedRealtimeNanos(), now,
                     loc.getLatitude(), loc.getLongitude(), loc.hasAltitude(), loc.getAltitude(),
                     loc.hasVerticalAccuracy(), loc.getVerticalAccuracyMeters());
-            double speed=loc.hasSpeed()?loc.getSpeed():Double.NaN;
-            double speedAccuracy=loc.hasSpeedAccuracy()?loc.getSpeedAccuracyMetersPerSecond():Double.NaN;
-            double bearing=loc.hasBearing()?loc.getBearing():Double.NaN;
-            double bearingAccuracy=loc.hasBearingAccuracy()?loc.getBearingAccuracyDegrees():Double.NaN;
             publication.observeGpsMotion(f.elapsed,now,f.accuracy<=50?speed:Double.NaN,speedAccuracy,bearing,bearingAccuracy);
             if (f.accuracy<=50) profile.observeGpsMotion(speed,speedAccuracy,f.elapsed,now);
             boolean hasHeight=loc.hasAltitude() && Double.isFinite(loc.getAltitude());
@@ -393,6 +394,8 @@ public final class LocationService extends Service {
                 motion.setReference(f.latitude,f.longitude,hasHeight?loc.getAltitude():0,f.timestamp,f.elapsed,hasHeight);
                 anchored=deadReckoning.anchor(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
             }
+        } else if (inertialEnabled) {
+            deadReckoning.observeReference(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
         }
         recordFix(f,loc,anchored);
     }
@@ -491,6 +494,8 @@ public final class LocationService extends Service {
         if (p!=null) sample.put("accuracy_kind","model_estimate").put("anchor_source","gps")
                 .put("anchor_elapsed_realtime_nanos",p.anchorElapsed).put("prediction_age_ms",p.predictionAgeMillis)
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)
+                .put("speed_check",p.speedCheck)
+                .put("fused_velocity_update_ns",p.velocityAidElapsed>0?p.velocityAidElapsed:JSONObject.NULL)
                 .put("acceleration_coasting",p.accelerationCoasting).put("acceleration_coasted_ms",p.accelerationCoastedMillis);
         return sample;
     }
@@ -498,6 +503,8 @@ public final class LocationService extends Service {
         return new JSONObject().put("latitude",p.latitude).put("longitude",p.longitude)
                 .put("accuracy_m",p.uncertaintyMeters).put("accuracy_kind","model_estimate")
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)
+                .put("speed_check",p.speedCheck)
+                .put("fused_velocity_update_ns",p.velocityAidElapsed>0?p.velocityAidElapsed:JSONObject.NULL)
                 .put("elapsed_realtime_nanos",p.elapsed).put("anchor_elapsed_realtime_nanos",p.anchorElapsed)
                 .put("prediction_age_ms",p.predictionAgeMillis)
                 .put("acceleration_coasting",p.accelerationCoasting).put("acceleration_coasted_ms",p.accelerationCoastedMillis);

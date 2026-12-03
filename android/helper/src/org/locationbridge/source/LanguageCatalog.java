@@ -2,11 +2,18 @@ package org.locationbridge.source;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Locale;
+import java.util.Collections;
 
 /** Platform-independent UI translation catalog. */
 final class LanguageCatalog {
     private static final Map<String,String> EN = new HashMap<>();
+    private static final String[] CODES={"zh","en","ja","ko","ru","es"};
+    private static final String[] NAMES={"简体中文","English","日本語","한국어","Русский","Español"};
+    private static final Map<String,Map<String,String>> catalogs=new HashMap<>();
     static {
+        EN.put("语言","Language");
+        EN.put("设备连接：","LINK: ");
         EN.put("正在记录测试日志", "Recording test log");
         EN.put("正在采集本机位置", "Collecting device location");
         EN.put("测试日志", "Test logs");
@@ -60,6 +67,8 @@ final class LanguageCatalog {
         EN.put("惯导纬度", "INS LAT");
         EN.put("惯导经度", "INS LON");
         EN.put("惯导地速", "INS GS");
+        EN.put("请核对惯导地速", "CHECK INS GS");
+        EN.put("惯导地速不可信", "INS GS DISAGREE");
         EN.put("上次校准位置差", "LAST POS Δ");
         EN.put("偏差记录龄期", "POS Δ AGE");
         EN.put("蓝牙定位", "BLE POS");
@@ -71,13 +80,13 @@ final class LanguageCatalog {
 
         EN.put("请点击 Termux 通知打开终端，让命令继续执行", "Open the Termux notification to let the command continue");
         EN.put("点击连接按钮", "SELECT CONNECT");
-        EN.put("连接 iPad", "CONNECT");
+        EN.put("连接设备", "CONNECT");
         EN.put("断开连接", "DISCONNECT");
         EN.put("请先安装 Termux", "Install Termux first");
-        EN.put("启动 iPad 连接（USB）", "CONNECT iPad — USB");
-        EN.put("启动 iPad 连接（Wi-Fi）", "CONNECT iPad — Wi-Fi");
+        EN.put("通过 USB 连接", "CONNECT — USB");
+        EN.put("通过 Wi-Fi 连接", "CONNECT — Wi-Fi");
         EN.put("Termux 启动设置", "TERMUX SETUP");
-        EN.put("首次使用需允许定位助手在 Termux 中运行命令，并在 Termux 中开启应用调用。此权限允许访问 Termux 环境和文件；本助手只调用固定的定位桥脚本。完成一次性设置后，可直接点击“连接 iPad”，无需桌面小组件。", "One-time setup: grant this helper permission to run Termux commands and enable external app calls in Termux. This permission allows access to the Termux environment and files; this helper runs only fixed bridge scripts. Then select CONNECT without a home-screen widget.");
+        EN.put("首次使用需允许定位助手在 Termux 中运行命令，并在 Termux 中开启应用调用。此权限允许访问 Termux 环境和文件；本助手只调用固定的定位桥脚本。完成一次性设置后，可直接点击“连接设备”，无需桌面小组件。", "One-time setup: grant this helper permission to run Termux commands and enable external app calls in Termux. This permission allows access to the Termux environment and files; this helper runs only fixed bridge scripts. Then select CONNECT without a home-screen widget.");
         EN.put("检查启动接口", "CHECK LAUNCHER");
         EN.put("仅打开 Termux", "OPEN TERMUX");
         EN.put("连接已在运行，请先断开再切换", "Connection is running; disconnect before switching");
@@ -90,9 +99,9 @@ final class LanguageCatalog {
         EN.put("无法调用 Termux，请检查启动设置", "Cannot call Termux; check launch setup");
         EN.put("未获得权限；可在系统应用权限中允许 Termux 命令", "Permission not granted; allow Termux commands in app permissions");
         EN.put("授权完成，请再次点击连接按钮", "Permission granted; select CONNECT again");
-        EN.put("iPad：命令执行失败", "iPad LINK: CMD FAILED");
-        EN.put("iPad：已发送断开请求", "iPad LINK: STOP REQUESTED");
-        EN.put("iPad：等待连接报告", "iPad LINK: AWAITING REPORT");
+        EN.put("设备连接：命令执行失败", "LINK: CMD FAILED");
+        EN.put("设备连接：已发送断开请求", "LINK: STOP REQUESTED");
+        EN.put("设备连接：等待连接报告", "LINK: AWAITING REPORT");
         EN.put("请检查 Termux 应用调用设置和桥接脚本", "Check Termux external app setting and bridge installation");
         EN.put("尚未收到状态，请在 Termux 中检查启动结果", "NO LINK REPORT — CHECK TERMUX");
         EN.put("命令已结束，连接状态尚未确认", "CMD COMPLETE / LINK UNCONFIRMED");
@@ -135,7 +144,7 @@ final class LanguageCatalog {
         EN.put("系统", "SYS");
         EN.put("定位桥  /  LOCATION BRIDGE", "LOCATION BRIDGE");
         EN.put("位置总览  1/5", "POS MONITOR  1/5");
-        EN.put("iPad：尚未收到状态", "iPad LINK: NO REPORT");
+        EN.put("设备连接：尚未收到状态", "LINK: NO REPORT");
         EN.put("● 手机定位已停止", "● POS OFF");
         EN.put("蓝牙设备", "BLUETOOTH");
         EN.put("设置", "SETUP");
@@ -143,8 +152,8 @@ final class LanguageCatalog {
         EN.put("页面", " page");
         EN.put("尚未配对", "NOT PAIRED");
         EN.put("● 状态读取失败", "● STATUS UNAVAIL");
-        EN.put("iPad：上次连接已结束", "iPad LINK: LAST SESSION ENDED");
-        EN.put("iPad：连接状态未知", "iPad LINK: UNKNOWN");
+        EN.put("设备连接：上次连接已结束", "LINK: LAST SESSION ENDED");
+        EN.put("设备连接：连接状态未知", "LINK: UNKNOWN");
         EN.put("连接状态未更新，请在 Termux 中查看", "LINK REPORT STALE — CHECK TERMUX");
         EN.put("尚未启动连接", "NOT STARTED");
         EN.put("连接中", "CONNECTING");
@@ -232,7 +241,7 @@ final class LanguageCatalog {
         EN.put("丢弃定位次数", "POS REJECTS");
         EN.put("切换来源次数", "SOURCE CHANGES");
         EN.put("设置 → Termux", "SETUP → TERMUX");
-        EN.put("发送至 iPad", "iPad OUTPUT");
+        EN.put("发送至目标设备", "DEVICE OUTPUT");
         EN.put("仅经纬度", "LAT/LON ONLY");
         EN.put("等待可靠的 GNSS 地速和航迹角", "ALIGN WAIT — GNSS GS / TRK REQUIRED");
         EN.put("等待 GNSS 数据完成初始校准", "ALIGN WAIT — GNSS REQUIRED");
@@ -313,9 +322,26 @@ final class LanguageCatalog {
         EN.put("定位助手", "Location Bridge");
         EN.put("定位助手运行中", "LOCATION BRIDGE / POS ACTIVE");
         EN.put("正在向 Termux 提供本机位置", "Providing position samples to Termux");
+        catalogs.put("en",EN);
+        Map<String,String> ja=new HashMap<>(), ko=new HashMap<>(), ru=new HashMap<>(), es=new HashMap<>();
+        JapaneseStrings.fill(ja); KoreanStrings.fill(ko); RussianStrings.fill(ru); SpanishStrings.fill(es);
+        catalogs.put("ja",ja); catalogs.put("ko",ko); catalogs.put("ru",ru); catalogs.put("es",es);
     }
-    static String translate(String chinese, boolean english) {
-        String result = EN.get(chinese);
-        return english && result != null ? result : chinese;
+    static String[] names() { return NAMES.clone(); }
+    static String codeAt(int index) { return CODES[index]; }
+    static int index(String code) {
+        for (int i=0;i<CODES.length;i++) if(CODES[i].equals(code)) return i;
+        return 1;
+    }
+    static String resolve(String saved, Locale system) {
+        String code=saved==null ? system.getLanguage() : saved;
+        return codeAt(index(code));
+    }
+    static Map<String,String> entries(String code) {
+        return Collections.unmodifiableMap(catalogs.get(code));
+    }
+    static String translate(String chinese,String code) {
+        Map<String,String> strings=catalogs.get(code);
+        return strings==null?chinese:strings.getOrDefault(chinese,chinese);
     }
 }

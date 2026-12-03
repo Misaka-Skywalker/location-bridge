@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Build the native helper with JDK 17+ and an Android SDK (API 36)."""
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -15,6 +18,28 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = HERE / 'build'
 PRIVATE = HERE / 'private'
+
+SETUP_FILES = (
+    'setup-environment.sh', 'setup-target.py', 'setup-target-usb.sh',
+    'bridge-launch.sh', 'bridge-usb-daemon.sh', 'bridge_service.py', 'bridge_usb.py',
+    'bridge_status.py', 'bridge_worker.py', 'bridge_discovery.py', 'bridge_fusion.py',
+    'bridge_external.py', 'external_location.py', 'configure-source.sh', 'migrate-target.py',
+    'configure-app-launch.py', 'wheels/requirements.txt',
+)
+
+
+def setup_archive():
+    """Package only the public scripts used by the setup wizard."""
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode='w') as bundle:
+        for name in SETUP_FILES:
+            source = ROOT / 'android/repo' / name
+            data = source.read_bytes()
+            item = tarfile.TarInfo(source.name)
+            item.size = len(data)
+            item.mode = 0o700 if name.endswith('.sh') else 0o600
+            bundle.addfile(item, io.BytesIO(data))
+    return gzip.compress(output.getvalue(), mtime=0)
 
 
 def configuration():
@@ -83,6 +108,7 @@ def main():
     run(tools / 'aapt2', 'link', '-o', unsigned, '--manifest', HERE / 'AndroidManifest.xml', '-I', android, resources)
     with zipfile.ZipFile(unsigned, 'a', zipfile.ZIP_DEFLATED) as archive:
         archive.write(BUILD / 'classes.dex', 'classes.dex')
+        archive.writestr('assets/bridge-setup.tar.gz', setup_archive())
     aligned = BUILD / 'aligned.apk'
     run(tools / 'zipalign', '-f', '4', unsigned, aligned)
     namespace = '{http://schemas.android.com/apk/res/android}'

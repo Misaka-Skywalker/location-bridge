@@ -33,7 +33,7 @@ final class McduPanel extends LinearLayout {
         LinearLayout display=new LinearLayout(context);display.setOrientation(VERTICAL);
         display.setPadding(dp(12),dp(12),dp(12),dp(8));display.setBackground(shape(SCREEN,0xff38444d,4));addView(display);
         title=text(Language.tr("位置总览  1/5"),18,WHITE);display.addView(title);
-        bridgeHeading=text(Language.tr("iPad：尚未收到状态"),14,AMBER);bridgeHeading.setPadding(0,dp(8),0,0);display.addView(bridgeHeading);
+        bridgeHeading=text(Language.tr("设备连接：尚未收到状态"),14,AMBER);bridgeHeading.setPadding(0,dp(8),0,0);display.addView(bridgeHeading);
         bridgeDetails=text("",11,MUTED);bridgeDetails.setVisibility(GONE);display.addView(bridgeDetails);
         annunciator=text(Language.tr("● 手机定位已停止"),12,AMBER);annunciator.setPadding(0,dp(4),0,dp(4));display.addView(annunciator);
         recording=text(Language.tr("● 测试日志记录中"),12,AMBER);recording.setVisibility(GONE);display.addView(recording);
@@ -53,7 +53,7 @@ final class McduPanel extends LinearLayout {
         LinearLayout operations=new LinearLayout(context);operations.setOrientation(VERTICAL);
         operations.setPadding(0,dp(8),0,0);addView(operations);
         ActionRow connection=new ActionRow(()->actions.run("CONNECT"),()->actions.run("DISCONNECT"));
-        connection.bind(Language.tr("连接 iPad"),Language.tr("断开连接"),GREEN,AMBER);operations.addView(connection);
+        connection.bind(Language.tr("连接设备"),Language.tr("断开连接"),GREEN,AMBER);operations.addView(connection);
         ActionRow primary=new ActionRow(()->actions.run(running?"STOP":"RUN"),()->actions.run("DR"));
         operations.addView(primary);runLabel=primary.left;inertialLabel=primary.right;runKey=primary.leftKey;inertialKey=primary.rightKey;
         ActionRow secondary=new ActionRow(()->actions.run("BLE"),()->actions.run("SETTINGS"));
@@ -66,6 +66,8 @@ final class McduPanel extends LinearLayout {
             Button button=key(PAGE_NAMES[index],PAGE_NAMES[index]+Language.tr("页面"),()->{page=PAGES[selected];render();pageChanged.run();});
             navigation[index]=button;
             LayoutParams params=new LayoutParams(0,LayoutParams.WRAP_CONTENT,1);button.setMinHeight(dp(48));
+            button.setSingleLine(true);
+            button.setAutoSizeTextTypeUniformWithConfiguration(9,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
             params.setMargins(dp(2),0,dp(2),0);pageBar.addView(button,params);
         }
         pairing=text("",11,MUTED);pairing.setPadding(dp(4),dp(8),dp(4),0);addView(pairing);
@@ -130,13 +132,13 @@ final class McduPanel extends LinearLayout {
         boolean commandNewer = TermuxLaunchState.showCommand(issued, reportSent, android.os.SystemClock.elapsedRealtime());
         if(commandNewer && !commandState.equals("none")) {
             boolean stopping="stop".equals(str(commandStatus,"operation","")) && commandState.equals("pending");
-            bridgeHeading.setText(Language.tr(commandState.equals("failed")?"iPad：命令执行失败":stopping?"iPad：已发送断开请求":"iPad：等待连接报告"));
+            bridgeHeading.setText(Language.tr(commandState.equals("failed")?"设备连接：命令执行失败":stopping?"设备连接：已发送断开请求":"设备连接：等待连接报告"));
             showMessage(bridgeDetails,Language.tr("terminal_open_failed".equals(str(commandStatus,"error",""))?"请点击 Termux 通知打开终端，让命令继续执行":commandState.equals("failed")?"请检查 Termux 应用调用设置和桥接脚本":commandState.equals("unconfirmed")?"尚未收到状态，请在 Termux 中检查启动结果":commandState.equals("completed")?"命令已结束，连接状态尚未确认":"正在调用 Termux，请处理可能出现的授权提示"));
             return;
         }
         if(!fresh){
 
-            bridgeHeading.setText(history?(phase.equals("stopped")?Language.tr("iPad：上次连接已结束"):Language.tr("iPad：连接状态未知"))+via:Language.tr("iPad：尚未收到状态"));
+            bridgeHeading.setText(history?(phase.equals("stopped")?Language.tr("设备连接：上次连接已结束"):Language.tr("设备连接：连接状态未知"))+via:Language.tr("设备连接：尚未收到状态"));
             if (history && report.optBoolean("clear_pending"))
                 showMessage(bridgeDetails,Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看"));
             else if (history && !phase.equals("stopped"))
@@ -155,7 +157,7 @@ final class McduPanel extends LinearLayout {
             case "error":state=Language.tr("连接异常");break;
             default:state=Language.tr("连接状态未知");
         }
-        bridgeHeading.setText((Language.isEnglish()?"iPad LINK: ":"iPad：")+state+via);
+        bridgeHeading.setText(Language.tr("设备连接：")+state+via);
         if(phase.equals("connected")) bridgeHeading.setTextColor(GREEN);
         String issue=str(report,"issue","none"),worker=str(report,"worker_state","unknown");
         String detail;
@@ -248,6 +250,10 @@ final class McduPanel extends LinearLayout {
         JSONObject ins=obj(i,"position"),correction=obj(i,"last_correction");
         running=snapshot!=null&&snapshot.optBoolean("running");
         boolean predicted="inertial".equals(str(s,"source",""));
+        String speedCheck=str(ins,"speed_check","no_alert");
+        boolean disputed="disagree".equals(speedCheck);
+        String speedAlert=disputed?"惯导地速不可信":"check".equals(speedCheck)?"请核对惯导地速":"";
+        String shownSpeed=predicted && disputed?"---":speed(predicted?s:g,"speed_m_s");
         String positionFilter=str(s,"position_filter","");
         boolean active=i!=null&&i.optBoolean("active");
         String operation=running?Language.tr("停止定位"):Language.tr("启动定位");
@@ -269,7 +275,7 @@ final class McduPanel extends LinearLayout {
             else if ("velocity_track".equals(positionFilter)) state="● 航迹平滑中";
             else if (s!=null) state="● 手机定位正常";
             else state=running?"● 等待手机定位":"● 手机定位已停止";
-            annunciator.setText(Language.tr(state));
+            annunciator.setText(predicted && !speedAlert.isEmpty()?"● "+Language.tr(speedAlert):Language.tr(state));
             annunciator.setTextColor(s!=null&&!predicted?GREEN:AMBER);
         }
         String note="";
@@ -280,12 +286,12 @@ final class McduPanel extends LinearLayout {
             row(2,Language.tr("高度"),number(h,"altitude_m","%.1f m"),Language.tr("高度来源"),source(h));
             row(3,predicted?Language.tr("惯导位置不确定度"):!positionFilter.isEmpty()?Language.tr("原始水平精度"):Language.tr("水平精度"),distance(s,"accuracy_m",false),Language.tr("垂直精度"),number(h,"vertical_accuracy_m","%.1f m"));
             row(4,Language.tr("真航迹角"),number(g,"bearing_deg","%.1f°"),Language.tr("磁航迹角"),number(g,"magnetic_bearing_deg","%.1f°"));
-            row(5,Language.tr(predicted?"惯导地速":"GNSS 地速"),speed(predicted?s:g,"speed_m_s"),Language.tr("推算时长"),predicted?DisplayUnits.duration(s.optDouble("prediction_age_ms")/1000):"---");
+            row(5,Language.tr(predicted?"惯导地速":"GNSS 地速"),shownSpeed,Language.tr("推算时长"),predicted?DisplayUnits.duration(s.optDouble("prediction_age_ms")/1000):"---");
         }else if(page.equals("GNSS")){
             title.setText(Language.tr("高度与速度  2/5"));
             row(0,Language.tr("WGS84 椭球高"),DisplayUnits.altitude(h==null?Double.NaN:h.optDouble("altitude_m")),Language.tr("高度来源"),source(h));
             row(1,Language.tr("垂直精度"),number(h,"vertical_accuracy_m","%.1f m"),Language.tr("距上次更新"),age(h));
-            row(2,Language.tr(predicted?"惯导地速":"GNSS 地速"),speed(predicted?s:g,"speed_m_s"),Language.tr("地速精度"),predicted?"---":speed(g,"speed_accuracy_m_s"));
+            row(2,Language.tr(predicted?"惯导地速":"GNSS 地速"),shownSpeed,Language.tr("地速精度"),predicted?"---":speed(g,"speed_accuracy_m_s"));
             row(3,Language.tr("真航迹角"),number(g,"bearing_deg","%.1f°"),Language.tr("磁航迹角"),number(g,"magnetic_bearing_deg","%.1f°"));
             row(4,Language.tr("磁差（估算）"),declination(g),Language.tr("真航迹角精度"),number(g,"bearing_accuracy_deg","%.1f°"));
             if(running && h==null && !predicted && g==null) note=Language.tr("等待高度或速度数据");
@@ -294,14 +300,15 @@ final class McduPanel extends LinearLayout {
             String insState;
             if (!running) insState = "未运行";
             else if (!enabled) insState = "已停用";
+            else if (!speedAlert.isEmpty()) insState = speedAlert;
             else if (ins!=null && ins.optBoolean("acceleration_coasting")) insState = "按原速度推算";
             else if (active) insState = "接替中";
             else insState = ins == null ? "等待校准" : "已校准";
             String reason=running && enabled && i!=null?inertialReason(str(i,"reason","waiting_anchor")):"";
             annunciator.setText("● "+(reason.isEmpty()?Language.tr(insState):reason));
-            annunciator.setTextColor(ins!=null && !ins.optBoolean("acceleration_coasting") && !active && reason.isEmpty()?GREEN:AMBER);
+            annunciator.setTextColor(ins!=null && speedAlert.isEmpty() && !ins.optBoolean("acceleration_coasting") && !active && reason.isEmpty()?GREEN:AMBER);
             row(0,Language.tr("纬度"),number(ins,"latitude","%+.5f"),Language.tr("经度"),number(ins,"longitude","%+.5f"));
-            row(1,Language.tr("惯导位置不确定度"),distance(ins,"accuracy_m",false),Language.tr("惯导地速"),speed(ins,"speed_m_s"));
+            row(1,Language.tr("惯导位置不确定度"),distance(ins,"accuracy_m",false),Language.tr("惯导地速"),disputed?"---":speed(ins,"speed_m_s"));
             row(2,Language.tr("上次校准位置差"),correctionDistance(correction,"distance_m",false),Language.tr("距上次 GNSS 校准"),elapsed(i,"last_anchor_elapsed_realtime_nanos"));
             row(3,Language.tr("东西差（+东）"),correctionDistance(correction,"east_m",true),Language.tr("南北差（+北）"),correctionDistance(correction,"north_m",true));
             if(correction!=null && correction.optLong("elapsed_realtime_nanos")!=i.optLong("last_anchor_elapsed_realtime_nanos"))

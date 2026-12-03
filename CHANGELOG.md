@@ -1,0 +1,66 @@
+# Change log
+
+[简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
+
+## 0.7.0
+
+- The setup wizard guides first-time users through Termux permissions, bridge component installation, and USB or Wi-Fi pairing. Existing target configuration and pairing records can be reused. See the [setup guide](docs/public/app-launch.md).
+- The bridge accepts an iPad or iPhone as the Apple location simulation target. An iPhone target and fresh setup over USB or Wi-Fi still need end-to-end device testing.
+- Added Japanese, Korean, Russian and Spanish alongside English and Simplified Chinese. The app saves the language preference and applies it while the service runs.
+- Aligned corroborated fused velocity updates with the IMU timeline. The INS waits for the sensor data to reach the measurement time and carries forward the velocity change since that measurement. An expired measurement or one from a withdrawn provider is discarded.
+
+## 0.6.4
+
+- Compared INS and measured displacement over the same intervals. Repeated, corroborated discrepancies can flag INS ground speed as unreliable, and precise fused velocity can aid subsequent propagation. [Ground-speed checks](docs/public/adaptive-core.md#checking-ground-speed-during-gnss-outages)
+
+## 0.6.3
+
+- Added local flight test logs and nautical-mile readouts for INS position differences. [Recording and interpreting a test](docs/public/adaptive-core.md#flight-test-logs)
+
+## 0.6.2
+
+- Smoothed ground position with verified GNSS velocity and track while preserving the measurement timestamp. Averaged nearby acceleration samples and briefly coasted during detected phone disturbances. [Adaptive positioning core](docs/public/adaptive-core.md)
+
+## 0.6.1
+
+- Reduced switching between similarly accurate GPS and fused fixes and reduced stationary position jitter. Used recent gyroscope samples to align attitude with acceleration timestamps. [Adaptive positioning core](docs/public/adaptive-core.md)
+
+## 0.6.0
+
+- The **CONNECT** action began selecting USB or Wi-Fi at startup. A paired iPad could join the Android phone’s hotspot for a Wi-Fi connection.
+- Simplified the INS page to one state indicator and four fixed reading rows.
+
+## 0.5.3
+
+- Grouped INS position and calibration in five fixed rows. Showed WGS84 ellipsoid altitude in metres and feet, and made the pairing key fingerprint available under **SETUP → TERMUX PAIRING**.
+
+## 0.5.2
+
+- Kept instrument tabs visible while scrolling and across orientation changes.
+- Retained two seconds of motion history at input rates up to 200 Hz to replay a delayed GNSS fix.
+- Gave newer bridge reports precedence over older launch commands, including after the report expires.
+
+## 0.5.1
+
+- Refined English instrument labels, POS and INS monitor pages, and action keys. `INS EPU` shows the INS model’s position uncertainty with an uncalibrated confidence level. `LAST POS Δ` shows the time-aligned pre-correction INS position minus the GNSS position. [Display terminology](docs/public/display-terms.md)
+
+## 0.5.0
+
+- Displayed ground speed in km/h and kts. Added continuous GNSS-initialized INS fallback and readouts for the INS position and last correction. [Source priority and validity requirements](docs/public/adaptive-core.md)
+
+## 0.4.2
+
+- Introduced a text-free vector launcher icon inspired by a standby navigation display, with a monochrome layer for themed icons.
+
+## 0.4.1
+
+- Added helper-to-Termux launch controls. On 2026-11-13, testing on an OPPO K12s with Android 16 and Termux 0.118.3 confirmed the launcher status request, command completion callback and authenticated status return.
+- An app-initiated USB connection also delivered location to an iPad with its Wi-Fi disabled. The test used the in-app connect button, without a terminal command or desktop widget. Disconnect and other Android models were outside the scope of that test.
+
+## 0.4.0
+
+- Introduced the experimental adaptive positioning core. Device checks confirmed native location, GNSS diagnostics and authenticated Termux snapshots. Continuous end-to-end operation while moving remained unverified. [Adaptive positioning core](docs/public/adaptive-core.md)
+
+## Earlier USB validation
+
+- A helper 0.3.1 test switched the phone’s data role from USB device to host while preserving sink power. After the conflicting MTP host component was disabled, a 30-second simulated track completed on an iPad with its Wi-Fi off. The worker stopped without a last error or pending clearance. The result applies to that tested configuration. [USB host role and troubleshooting](docs/public/development.md#optional-usb-host-role-correction)

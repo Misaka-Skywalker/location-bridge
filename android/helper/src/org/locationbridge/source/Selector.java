@@ -14,6 +14,12 @@ final class Selector {
             this.timestamp=timestamp; this.sequence=sequence;
         }
     }
+    static double distanceMeters(double latitude1,double longitude1,double latitude2,double longitude2) {
+        double lat1=Math.toRadians(latitude1),lat2=Math.toRadians(latitude2);
+        double dlat=lat2-lat1,dlon=Math.toRadians(longitude2-longitude1);
+        double h=Math.sin(dlat/2)*Math.sin(dlat/2)+Math.cos(lat1)*Math.cos(lat2)*Math.sin(dlon/2)*Math.sin(dlon/2);
+        return 2*6_371_000.0*Math.asin(Math.sqrt(Math.max(0,Math.min(1,h))));
+    }
     static boolean valid(Fix f, long now) {
         return f != null && !f.mock && f.elapsed > 0 && f.elapsed <= now
             && Double.isFinite(f.latitude) && Math.abs(f.latitude) <= 90

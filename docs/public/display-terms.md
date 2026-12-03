@@ -28,6 +28,6 @@ The English interface uses short instrument-style labels. Page titles, status li
 | DESELECT / RESELECT | Exclude / restore eligibility of the external BLE position while retaining its Bluetooth connection. |
 | LSK | Line-select key: the side key beside an action label. |
 
-**POS START / POS STOP** control native location collection. **ENABLE INS / DISABLE INS** change the inertial feature setting. **CONNECT / DISCONNECT** control the iPad bridge. The label describes the requested action; status is shown separately. **SETUP** opens settings.
+**POS START / POS STOP** control location collection on Android. **ENABLE INS / DISABLE INS** turn inertial positioning on or off. **CONNECT / DISCONNECT** start or stop the connection to an iPad or iPhone. The status line shows whether the connection succeeded. **SETUP** opens settings.
 
 The naming follows established terminology where its meaning matches the data. See [FAA aeronautical contractions](https://www.faa.gov/air_traffic/publications/atpubs/cnt_html/chap2_section_2.html) for GS, TRK, GNSS and INS, and [FAA navigation guidance](https://www.faa.gov/air_traffic/publications/atpubs/AIM/aim0102.html) for EPE/EPU/ANP terminology. [Android Location](https://developer.android.com/reference/android/location/Location) defines the reported position, altitude, speed and accuracy fields. Renaming a display field does not change its calculation or confidence level.

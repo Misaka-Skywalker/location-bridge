@@ -24,6 +24,7 @@ public final class MainActivity extends Activity {
     private long bridgeDeadline;
     private String bridgeAuth;
     private String candidateToken;
+    private boolean returnToSetupAfterCandidate;
     private TermuxCommand pendingTermuxCommand;
     private static final int TERMUX_PERMISSION_REQUEST=24;
     private static final int EXPORT_LOG_REQUEST=25;
@@ -43,6 +44,8 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(McduPanel.BODY);
         getWindow().setNavigationBarColor(McduPanel.BODY);
         buildPanel(state == null ? "POS" : state.getString("instrument_page", "POS"));
+        if (AuthProtocol.isHex64(candidateToken)) confirmPairing();
+        else returnToSetupIfNeeded();
         if (bridgeStart) {
             if (fineGranted()) startLocation(true);
             else requestPermissionsIfNeeded();
@@ -64,6 +67,10 @@ public final class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(McduPanel.BODY);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        if (!AuthProtocol.isHex64(getSharedPreferences(PREFS,MODE_PRIVATE).getString(TOKEN,null))) {
+            Button setup=new Button(this); setup.setAllCaps(false); setup.setText(setupText(SetupText.Key.TITLE));
+            setup.setOnClickListener(v->openSetup()); root.addView(setup,new LinearLayout.LayoutParams(-1,-2));
+        }
         root.addView(panel.pageBar,new LinearLayout.LayoutParams(-1,-2));
         setContentView(root);
         // Respect status/navigation bars on devices enforcing edge-to-edge layouts.
@@ -78,6 +85,8 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent); setIntent(intent);
         receiveCandidate(intent);
         updatePairStatus();
+        if (AuthProtocol.isHex64(candidateToken)) confirmPairing();
+        else returnToSetupIfNeeded();
         receiveBridgeStart(intent);
         if (bridgeStart) {
             if (fineGranted()) startLocation(true); else requestPermissionsIfNeeded();
@@ -106,10 +115,10 @@ public final class MainActivity extends Activity {
         if (offered == null) return;
         if (getSharedPreferences(PREFS, MODE_PRIVATE).contains(TOKEN)) {
             candidateToken = null;
+            returnToSetupAfterCandidate = true;
             Toast.makeText(this, Language.tr("已配对，不会更换密钥"), Toast.LENGTH_LONG).show();
         } else if (AuthProtocol.isHex64(offered)) {
             candidateToken = offered;
-            Toast.makeText(this, Language.tr("收到配对请求，请前往“设置 → 与 Termux 配对”确认"), Toast.LENGTH_LONG).show();
         } else {
             candidateToken = null;
             Toast.makeText(this, Language.tr("配对请求无效"), Toast.LENGTH_LONG).show();
@@ -121,6 +130,12 @@ public final class MainActivity extends Activity {
         if (AuthProtocol.isHex64(saved)) panel.pairing("");
         else if (AuthProtocol.isHex64(candidateToken)) panel.pairing(pairingFingerprint(candidateToken, false));
         else panel.pairing(Language.tr("尚未配对"));
+    }
+    private void returnToSetupIfNeeded() {
+        if (returnToSetupAfterCandidate && getSharedPreferences("setup_wizard",MODE_PRIVATE).getBoolean("active",false)) {
+            startActivity(new Intent(this,SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        }
+        returnToSetupAfterCandidate=false;
     }
     private String pairingFingerprint(String token, boolean paired) {
         try {
@@ -138,9 +153,22 @@ public final class MainActivity extends Activity {
         } else if (candidateToken == null) {
             Toast.makeText(this, Language.tr("请先从 Termux 发起配对"), Toast.LENGTH_LONG).show();
         } else {
-            boolean saved = preferences.edit().putString(TOKEN, candidateToken).commit();
-            candidateToken = null;
-            Toast.makeText(this, saved ? Language.tr("配对成功") : Language.tr("配对保存失败"), Toast.LENGTH_LONG).show();
+            String offered=candidateToken;
+            new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
+                    .setTitle(setupText(SetupText.Key.CONFIRM_PAIRING))
+                    .setMessage(setupText(SetupText.Key.FINGERPRINT_DESC)+"\n\n"+pairingFingerprint(offered,false))
+                    .setPositiveButton(setupText(SetupText.Key.CONFIRM_PAIRING),(dialog,which)->{
+                        if (preferences.contains(TOKEN) || !offered.equals(candidateToken)) return;
+                        boolean saved=preferences.edit().putString(TOKEN,offered).commit();
+                        if(saved) candidateToken=null;
+                        Toast.makeText(this,saved?Language.tr("配对成功"):Language.tr("配对保存失败"),Toast.LENGTH_LONG).show();
+                        updatePairStatus();
+                        if(saved) buildPanel(panel.currentPage());
+                        if(saved && getSharedPreferences("setup_wizard",MODE_PRIVATE).getBoolean("active",false)) {
+                            Intent resume=new Intent(this,SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                            startActivity(resume);
+                        }
+                    }).setNegativeButton(Language.tr("取消"),null).show();
         }
         updatePairStatus();
     }
@@ -150,11 +178,12 @@ public final class MainActivity extends Activity {
             case "STOP": stopService(new Intent(this,LocationService.class));handler.postDelayed(this::updateStatus,150);break;
             case "AUTH": requestPermissionsIfNeeded();break;
             case "PAIR": confirmPairing();break;
+            case "SETUP_WIZARD": openSetup();break;
             case "LOC": startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));break;
             case "SETTINGS":
                 boolean paired=getSharedPreferences(PREFS,MODE_PRIVATE).contains(TOKEN);
-                String[] labels={Language.tr("测试日志"),Language.tr("定位和通知权限"),Language.tr(paired?"Termux 配对信息":"与 Termux 配对"),Language.tr("系统定位设置"),Language.tr("GNSS 连续跟踪"),Language.tr("启动 iPad 连接（USB）"),Language.tr("启动 iPad 连接（Wi-Fi）"),Language.tr("Termux 启动设置"),"Language / 语言"};
-                String[] actions={"LOG","AUTH","PAIR","LOC","TRACK","TERM","CONNECT_WIFI","TERM_HELP","LANG"};
+                String[] labels={setupText(SetupText.Key.TITLE),Language.tr("测试日志"),Language.tr("定位和通知权限"),Language.tr(paired?"Termux 配对信息":"与 Termux 配对"),Language.tr("系统定位设置"),Language.tr("GNSS 连续跟踪"),Language.tr("通过 USB 连接"),Language.tr("通过 Wi-Fi 连接"),Language.tr("Termux 启动设置"),Language.tr("语言")};
+                String[] actions={"SETUP_WIZARD","LOG","AUTH","PAIR","LOC","TRACK","TERM","CONNECT_WIFI","TERM_HELP","LANG"};
                 new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
                         .setTitle(Language.tr("设置"))
                         .setItems(labels,(dialog,index)->runPanelAction(actions[index]))
@@ -175,9 +204,9 @@ public final class MainActivity extends Activity {
                 break;
             case "LANG":
                 new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
-                        .setTitle("Language / 语言")
-                        .setSingleChoiceItems(new String[]{"简体中文", "English"}, Language.isEnglish()?1:0, (dialog,index)->{
-                            Language.set(this,index==1);
+                        .setTitle(Language.tr("语言"))
+                        .setSingleChoiceItems(LanguageCatalog.names(), LanguageCatalog.index(Language.code()), (dialog,index)->{
+                            Language.set(this,index);
                             dialog.dismiss();
                             buildPanel(panel.currentPage());
                             if (LocationService.instance != null) LocationService.instance.refreshNotification();
@@ -200,6 +229,8 @@ public final class MainActivity extends Activity {
                 updateStatus();break;
         }
     }
+    private String setupText(SetupText.Key key) { return SetupText.get(Language.code(),key); }
+    private void openSetup() { getSharedPreferences("setup_wizard",MODE_PRIVATE).edit().putBoolean("active",true).apply(); startActivity(new Intent(this,SetupActivity.class)); }
     private void openTermux() {
         Intent terminal=getPackageManager().getLaunchIntentForPackage("com.termux");
         if(terminal!=null) startActivity(terminal);
@@ -208,19 +239,19 @@ public final class MainActivity extends Activity {
     private void showTermuxHelp() {
         new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
                 .setTitle(Language.tr("Termux 启动设置"))
-                .setMessage(Language.tr("首次使用需允许定位助手在 Termux 中运行命令，并在 Termux 中开启应用调用。此权限允许访问 Termux 环境和文件；本助手只调用固定的定位桥脚本。完成一次性设置后，可直接点击“连接 iPad”，无需桌面小组件。"))
+                .setMessage(Language.tr("首次使用需允许定位助手在 Termux 中运行命令，并在 Termux 中开启应用调用。此权限允许访问 Termux 环境和文件；本助手只调用固定的定位桥脚本。完成一次性设置后，可直接点击“连接设备”，无需桌面小组件。"))
                 .setPositiveButton(Language.tr("检查启动接口"),(d,w)->requestBridgeCommand(TermuxCommand.STATUS))
                 .setNeutralButton(Language.tr("仅打开 Termux"),(d,w)->openTermux())
                 .setNegativeButton(Language.tr("返回"),null).show();
     }
     private void requestBridgeCommand(TermuxCommand command) {
+        if(command.isStart() && !AuthProtocol.isHex64(getSharedPreferences(PREFS,MODE_PRIVATE).getString(TOKEN,null))) {
+            openSetup(); return;
+        }
         if(getPackageManager().getLaunchIntentForPackage("com.termux")==null) {
             Toast.makeText(this,Language.tr("请先安装 Termux"),Toast.LENGTH_LONG).show();return;
         }
         if(command.isStart()) {
-            if(!AuthProtocol.isHex64(getSharedPreferences(PREFS,MODE_PRIVATE).getString(TOKEN,null))) {
-                Toast.makeText(this,Language.tr("请先前往“设置 → 与 Termux 配对”"),Toast.LENGTH_LONG).show();return;
-            }
             JSONObject state=BridgeStatusReceiver.snapshot(this);
             String phase=state.optString("phase");
             if(state.optBoolean("fresh") && (phase.equals("connecting") || phase.equals("connected") || phase.equals("reconnecting") || phase.equals("stopping"))) {
@@ -357,7 +388,7 @@ public final class MainActivity extends Activity {
         try {
             long started=Long.parseLong(name.substring(prefix.length(),end));
             DateFormat format=DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.MEDIUM,
-                    Language.isEnglish()?Locale.US:Locale.SIMPLIFIED_CHINESE);
+                    Language.locale());
             return format.format(new Date(started))+"\n"+name;
         } catch(RuntimeException error) { return name; }
     }

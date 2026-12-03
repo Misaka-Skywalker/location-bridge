@@ -28,6 +28,6 @@
 | DESELECT / RESELECT | 拒选／恢复蓝牙定位的使用资格，同时保持蓝牙连接。 |
 | LSK | 行选键，即操作文字旁的侧键。 |
 
-**POS START / POS STOP** 控制手机本机定位采集；**ENABLE INS / DISABLE INS** 控制惯导功能；**CONNECT / DISCONNECT** 控制 iPad 桥接。按键显示将执行的动作，当前状态另行显示。**SETUP** 打开设置。
+**POS START / POS STOP** 启动或停止安卓本机定位。**ENABLE INS / DISABLE INS** 开启或关闭惯导。**CONNECT / DISCONNECT** 连接或断开 iPad 或 iPhone，可在状态栏确认是否已连通。**SETUP** 打开设置。
 
 GS、TRK、GNSS、INS 等用词参考 [FAA 航空缩写](https://www.faa.gov/air_traffic/publications/atpubs/cnt_html/chap2_section_2.html)，EPE／EPU／ANP 的术语参考 [FAA 导航资料](https://www.faa.gov/air_traffic/publications/atpubs/AIM/aim0102.html)。来源报告的位置、高度、速度与精度遵循 [Android Location](https://developer.android.com/reference/android/location/Location) 定义。改名不会改变计算方法或置信水平。

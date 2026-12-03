@@ -2,6 +2,8 @@
 
 [English](development.md) · [首页](../../README.zh-CN.md)
 
+在 Android 手机上进行常规安装时，请从[应用内配置指南](app-launch.zh-CN.md)开始。本页介绍源码构建和本地运行环境部署。
+
 ## 构建与测试
 
 在仓库根目录使用 Python 3 和 JDK 运行 `python3 scripts/run_tests.py`。该命令运行 Python 和独立 Java 测试，无需 Android SDK 或设备；设备行为及端到端定位精度仍需单独验证。
@@ -12,9 +14,9 @@
 python3 android/helper/build.py --sdk /path/to/android-sdk --build-tools 36.0.0
 ```
 
-也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`；`JAVA_HOME` 用于选择 JDK。输出为 `android/apks/location-bridge-source-0.6.3.apk`。构建会创建本地签名密钥；请安全保存以便后续更新，切勿提交或分享。CI 中无需可安装签名 APK 时可使用 `--unsigned`。源码发布不包含 SDK、密钥和 APK。
+也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，并用 `JAVA_HOME` 选择 JDK。0.7.0 的构建输出为 `android/apks/location-bridge-source-0.7.0.apk`。请妥善保存本地签名密钥，后续覆盖更新已装 APK 时，Android 要求签名一致。CI 可通过 `--unsigned` 生成未签名 APK。源码归档不包含 SDK、密钥、APK 或生成的运行环境包。[下载预编译 APK 和安装指南](../../README.zh-CN.md#安装与连接)
 
-## 准备运行环境
+## 准备本地部署的运行环境
 
 在安装 Python 和 pip 的 Mac 上运行以下命令，准备固定版本的 Linux ARM64 客户环境镜像和带哈希锁定的 Python wheel：
 
@@ -24,21 +26,21 @@ python3 scripts/prepare_runtime.py
 
 该步骤需要联网，在 `android/repo/` 下生成 OCI 归档、wheel 包和校验清单。缓存已准备好时可使用 `--offline` 校验并使用缓存。这些生成文件不随源码发布。校验清单只能检查传输完整性，并非签名来源证明；请通过可信本地通道传输清单和文件。
 
-Termux 安装脚本需要 Python、curl、`proot-distro`、`sha256sum` 和 tar，还需要在 `127.0.0.1:18765` 提供转发的本地服务，以提供文件并接收报告请求。`android/repo/install-runtime.sh` 校验清单并安装客户环境；`install-service.sh` 部署工作进程；`configure-source.sh` 启动本地助手配对。运行 `install-service.sh` 前请按下文保留目标配置。这些脚本是基础组件，不能自动完成全新设备设置：请自行准备本地服务和文件传输、配置 USB 或 Wi-Fi，并单独配对 iPad。本次源码发布尚未完整实现远程配对的自动初始化。运行前请审阅脚本及其前提条件。
+手动部署脚本需要在 Termux 中安装 Python、curl、`proot-distro`、`sha256sum` 和 tar，并将本地文件服务转发到 `127.0.0.1:18765`，用于提供文件和接收报告。`android/repo/install-runtime.sh` 校验清单并安装客户环境，`install-service.sh` 部署工作进程，`configure-source.sh` 启动本地助手配对。使用此流程时，请安排本地服务和文件传输，在替换服务前保留目标配置，再完成目标设备的 USB 或 Wi-Fi 配对。[目标设备配对步骤](app-launch.zh-CN.md#配对目标设备)
 
 ### 安装服务前配置目标设备
 
 对于目标设备标识保存在旧版 `bridge_service.py` 中的安装，请将 `migrate-target.py` 传到 Termux，并在 `install-service.sh` 替换旧服务**之前**运行。脚本以私有权限创建 `~/location-bridge/bridge-config.json`，不会覆盖已有配置。如果提示未找到旧目标，请按下述方式手动配置。
 
-新安装用户请在启动服务前私密创建 `~/location-bridge/bridge-config.json`。例如在 Termux 中运行以下命令，并按提示输入目标 iPad 的 UDID：
+使用手动部署全新安装时，请在启动服务前私密创建 `~/location-bridge/bridge-config.json`。在 Termux 中运行以下命令，并按提示输入目标 iPad 或 iPhone 的 UDID。
 
 ```sh
 mkdir -p ~/location-bridge
 umask 077
-python -c 'import json, pathlib; p = pathlib.Path.home() / "location-bridge" / "bridge-config.json"; p.write_text(json.dumps({"udid": input("Target iPad UDID: ").strip()}) + "\n"); p.chmod(0o600)'
+python -c 'import json, pathlib; p = pathlib.Path.home() / "location-bridge" / "bridge-config.json"; p.write_text(json.dumps({"udid": input("Target device UDID: ").strip()}) + "\n"); p.chmod(0o600)'
 ```
 
-请保密此文件，不要提交到仓库。然后运行 `install-service.sh`，使用 `configure-source.sh` 配对助手，并单独完成 iPad 信任和远程配对。本次发布尚未完全自动化配对。
+请将此文件保存在本地私有目录中。然后运行 `install-service.sh`，使用 `configure-source.sh` 配对助手，再完成 Apple 设备的信任和配对步骤。
 
 ### 可选：USB 主机角色自动纠正
 
@@ -70,11 +72,15 @@ adb shell pm disable-user --user 0 com.android.mtp
 adb shell pm enable --user 0 com.android.mtp
 ```
 
-此前助手 0.3.1 的单机测试确认：停用冲突的 MTP 主机组件后，USB 数据角色自动切换为主机并保持受电方向；iPad 关闭 Wi-Fi 时完成了 30 秒模拟轨迹，工作进程正常停止且无错误或待清除状态。这只代表已测试的配置，不能推定其他固件表现相同。
+已验证过的主机角色和接口配置见[早期 USB 验证记录](../../CHANGELOG.zh-CN.md#早期-usb-验证)。
 
 ## 数据流
 
-定位助手通过经认证的本机接口向 Termux 提供带采样时间的位置。融合模式依次采用手机实测位置、可用且带定位时间的蓝牙观测、经 GNSS 校准且持续有效的惯导位置。Termux 工作进程通过 USB 或 Wi-Fi 隧道向 iPad 发送所选经纬度。
+定位助手通过经认证的本机接口向 Termux 提供带采样时间的位置。融合模式依次采用手机实测位置、可用且带定位时间的蓝牙观测、经 GNSS 校准且持续有效的惯导位置。手动拒选和静止 TXT 检查也影响实际发送的来源。与该测点无法匹配时，蓝牙定位精度保留为未知。
+
+Termux 工作进程经 USB 或 Wi-Fi，向选定的 iPad 或 iPhone 发送经纬度。提供蓝牙位置的外部设备是输入源。配置为位置模拟目标的 iPhone 通过 Apple 开发者服务接收输出。
+
+惯导推算没有固定时限，也不以模型误差超过阈值自动终止。它仍需有效的 GNSS 校准和连续可用的运动数据。位置不确定度随推算增长，其置信水平尚未标定。[惯导有效条件与诊断](adaptive-core.zh-CN.md)
 
 ## 测试与反馈
 

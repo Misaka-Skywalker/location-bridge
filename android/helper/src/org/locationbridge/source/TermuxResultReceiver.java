@@ -6,5 +6,9 @@ import android.content.Intent;
 
 /** Private target of a one-shot Termux result capability. */
 public final class TermuxResultReceiver extends BroadcastReceiver {
-    @Override public void onReceive(Context context, Intent intent) { TermuxBridge.receive(context,intent); }
+    @Override public void onReceive(Context context, Intent intent) {
+        if (intent!=null && intent.getData()!=null && "locationbridge-setup".equals(intent.getData().getScheme()))
+            SetupRunner.receive(context,intent);
+        else TermuxBridge.receive(context,intent);
+    }
 }
