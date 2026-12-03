@@ -2,6 +2,11 @@ package org.locationbridge.source;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -39,13 +44,16 @@ public final class PairDeviceActivity extends Activity {
         body.setPadding(dp(20), dp(16), dp(20), dp(16));
         TextView title = label(body, SetupText.Key.PAIR_NEW, 24);
         title.setAccessibilityHeading(true);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         status = label(body, SetupText.Key.CHOOSE_TRANSPORT, 16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setTextColor(McduPanel.AMBER);
         countdown = label(body, SetupText.Key.WAIT_TIME_LEFT, 15);
         stopWaiting = button(body, SetupText.Key.RECOVER_CONFIRM, () -> {
             SetupRunner.abandonPair(this, displayedNonce);
             refresh();
         });
+        styleButton(stopWaiting, McduPanel.AMBER);
         recoveryHint = label(body, SetupText.Key.RECOVER_DESC, 15);
         setup = button(body, SetupText.Key.TITLE, () -> {
             getSharedPreferences("setup_wizard", MODE_PRIVATE).edit().putBoolean("active", true).apply();
@@ -57,7 +65,8 @@ public final class PairDeviceActivity extends Activity {
         label(body, SetupText.Key.PAIR_DESC, 15);
         wifi = button(body, SetupText.Key.WIFI_PAIR, () -> pair("wifi_pair"));
         label(body, SetupText.Key.WIFI_DESC, 15);
-        button(body, SetupText.Key.RETURN_HOME, this::finish);
+        Button back = button(body, SetupText.Key.RETURN_HOME, this::finish);
+        styleButton(back, McduPanel.WHITE);
         scroll.addView(body);
         setContentView(scroll);
     }
@@ -113,7 +122,7 @@ public final class PairDeviceActivity extends Activity {
     private TextView label(LinearLayout body, SetupText.Key key, int size) {
         TextView view = new TextView(this);
         view.setText(text(key));
-        view.setTextColor(McduPanel.WHITE);
+        view.setTextColor(size == 15 ? McduPanel.MUTED : McduPanel.WHITE);
         view.setTextSize(size);
         view.setPadding(0, dp(6), 0, dp(12));
         body.addView(view);
@@ -124,7 +133,28 @@ public final class PairDeviceActivity extends Activity {
         button.setAllCaps(false);
         button.setText(text(key));
         button.setOnClickListener(v -> action.run());
-        body.addView(button, new LinearLayout.LayoutParams(-1, -2));
+        button.setMinHeight(dp(48));
+        button.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        styleButton(button, McduPanel.CYAN);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(4), 0, dp(4));
+        body.addView(button, params);
         return button;
+    }
+    private void styleButton(Button button, int color) {
+        int[][] states = { new int[]{-android.R.attr.state_enabled}, new int[]{} };
+        button.setTextColor(new ColorStateList(states, new int[]{0xff75838c, color}));
+        StateListDrawable surfaces = new StateListDrawable();
+        surfaces.addState(states[0], surface(0xff1b242a, 0xff354149));
+        surfaces.addState(states[1], surface(0xff29333b, 0xff4c5b66));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0xff52636e), surfaces, null));
+        button.setPadding(dp(16), dp(10), dp(16), dp(10));
+    }
+    private GradientDrawable surface(int color, int border) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(4));
+        shape.setStroke(dp(1), border);
+        return shape;
     }
 }

@@ -27,6 +27,9 @@ from bridge_targets import canonical_udid, catalog
 TASK = Path(os.environ.get('LOCATION_BRIDGE_DIR', str(Path.home() / 'location-bridge')))
 APP = TASK / 'service'
 NEMO_CONNECT_TIMEOUT = 60
+REPLACE_STOP_TIMEOUT = 50
+REPLACE_FAILED = 30
+RUN_ID = re.compile(r'run-[0-9a-f]{32}')
 
 
 def target_udid(explicit=None, config_path=None):
@@ -158,7 +161,7 @@ def current():
     value = read_json(APP / 'current.json')
     if not isinstance(value, dict): return None
     run_id = value.get('run_id', '')
-    if not re.fullmatch(r'run-[0-9a-f]{32}', str(run_id)): return None
+    if not RUN_ID.fullmatch(str(run_id)): return None
     if value.get('session_dir') != str(APP / run_id): return None
     return value
 
@@ -185,19 +188,48 @@ def running():
         return False
 
 
-def target_states():
-    """Read the latest run's target states without broadcasting or discovering devices."""
+def active_supervisor(info):
+    """Identify the run holding the service lock, which setup can also acquire."""
+    lease = Path(info['session_dir']) / 'supervisor.lock'
+    try:
+        with lease.open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        # Older single-target supervisors did not hold a session lease.
+        pid = info.get('pid')
+        final = bridge_group.run_record(lease.parent / 'final.status.json', info['run_id'])
+        if type(pid) is not int or pid <= 0 or final:
+            return False
+        try:
+            command = (Path('/proc') / str(pid) / 'cmdline').read_bytes().split(b'\0')
+        except OSError:
+            return False
+        return command[1:3] == [os.fsencode(TASK / 'bridge_service.py'), b'start']
+    except OSError:
+        return False
+
+
+def target_snapshot():
+    """Read the active run ID and target states without contacting devices."""
     with selection_lock():
         info = current()
         if info is None:
-            return {}
-        alive = running()
-    session = Path(info['session_dir'])
-    run_id = info['run_id']
-    stopping = bridge_group.stop_requested(session, run_id)
-    now = elapsed_time()
-    return {udid: bridge_group.target_state(directory, run_id, alive, stopping, now)
-            for udid, directory in bridge_group.target_sessions(info).items()}
+            return None, {}
+        alive = running() and active_supervisor(info)
+        session = Path(info['session_dir'])
+        run_id = info['run_id']
+        stopping = bridge_group.stop_requested(session, run_id)
+        now = elapsed_time()
+        states = {udid: bridge_group.target_state(directory, run_id, alive, stopping, now)
+                  for udid, directory in bridge_group.target_sessions(info).items()}
+    return run_id if alive else None, states
+
+
+def target_states():
+    return target_snapshot()[1]
 
 
 def nemo_result(info, duration, completed, cancelled, final):
@@ -436,6 +468,48 @@ def stop(udids=None):
         time.sleep(.1)
     print('停止仍在清理，请稍后查看状态。', file=sys.stderr)
     return 1
+
+
+def replacement_run(run_id):
+    info = current()
+    if info is None or info['run_id'] != run_id:
+        raise ValueError('当前桥接已变化；请重新选择测试设备。')
+    return info
+
+
+def replacement_error(message):
+    print(str(message), file=sys.stderr)
+    return REPLACE_FAILED
+
+
+def prepare_replacement(run_id):
+    """Stop the confirmed session and wait for its workers to clear and exit."""
+    deadline = elapsed_time() + REPLACE_STOP_TIMEOUT
+    requested = False
+    while elapsed_time() < deadline:
+        with selection_lock():
+            info = replacement_run(run_id)
+            session = Path(info['session_dir'])
+            alive = running()
+            if alive and not requested and not active_supervisor(info):
+                # The old supervisor might have exited between the two probes.
+                alive = running()
+                if alive:
+                    raise ValueError('无法确认当前桥接进程，无法开始链路测试。')
+            if not alive:
+                directories = {session, *bridge_group.target_sessions(info).values()}
+                for directory in directories:
+                    marker = bridge_group.run_record(directory / 'final.status.json', run_id)
+                    if marker.get('phase') not in ('stopped', 'error') or marker.get('clear_pending') is not False:
+                        raise ValueError('旧桥接的模拟位置清除未确认，无法开始链路测试。')
+                return
+            if not requested:
+                bridge_group.request_stop(session, run_id)
+                requested = True
+        remaining = deadline - elapsed_time()
+        if remaining > 0:
+            time.sleep(min(.1, remaining))
+    raise ValueError('等待旧桥接停止超时，无法开始链路测试。')
 
 
 def prepare_socket(path):
@@ -1064,6 +1138,7 @@ def main():
     start.add_argument('--duration', type=int)
     start.add_argument('--route', choices=['nemo'], help='为 test 模式选择尼莫点路线')
     start.add_argument('--udid', action='append', help='目标设备 UDID；可多次指定，默认读取本地 bridge-config.json')
+    start.add_argument('--replace-run', help='尼莫点测试开始前停止已确认的桥接会话')
     stop_command = sub.add_parser('stop')
     stop_command.add_argument('--udid', action='append', help='只停止指定目标；省略则停止全部')
     sub.add_parser('status')
@@ -1077,25 +1152,48 @@ def main():
         return stop(ids)
     if args.route and (args.mode != 'test' or not args.udid):
         start.error('尼莫点路线需要 test 模式和明确指定的目标设备。')
+    if args.replace_run is not None and (args.route != 'nemo' or not RUN_ID.fullmatch(args.replace_run)):
+        start.error('replace-run 需要尼莫点测试、明确指定的目标设备及有效的会话 ID。')
     if args.duration is None:
         args.duration = 60 if args.route == 'nemo' else 90
     if not 30 <= args.duration <= 180: start.error('duration 必须在 30 到 180 秒之间')
     try:
         ids = selected_udids(args.udid or [target_udid()])
-        if len(ids) > 1:
+        multiple = len(ids) > 1
+        if multiple:
             if args.transport == 'usb':
                 raise ValueError('USB 只能连接一台目标设备；请选择自动或 Wi-Fi。')
-            wireless = {item['id'] for item in catalog(TASK) if item['wifi']}
-            if any(udid not in wireless for udid in ids):
-                raise ValueError('多设备连接要求每台所选设备已完成 Wi-Fi 配对。')
             args.transport = 'wifi'
+        if multiple or args.replace_run:
+            transport = args.transport
+            paired = {item['id'] for item in catalog(TASK)
+                      if transport == 'auto' or item[transport]}
+            if any(udid not in paired for udid in ids):
+                raise ValueError('多设备连接要求每台所选设备已完成 Wi-Fi 配对。' if multiple
+                                 else '测试设备的配对已变化；请重新选择测试设备。')
     except (OSError, RuntimeError, ValueError, ImportError) as exc:
+        if args.replace_run:
+            return replacement_error(exc)
         start.error(str(exc))
     args.udid = ids[0]
+    if args.replace_run:
+        try:
+            prepare_replacement(args.replace_run)
+        except (OSError, ValueError) as exc:
+            return replacement_error(exc)
     with lock_file() as lock, contextlib.ExitStack() as resources:
         with selection_lock():
+            if args.replace_run:
+                # Another caller could have acquired the service lock and
+                # published a new run while the previous one was clearing.
+                try:
+                    replacement_run(args.replace_run)
+                except ValueError as exc:
+                    return replacement_error(exc)
             try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
+                if args.replace_run:
+                    return replacement_error('桥接环境正被占用；请重新选择测试设备。')
                 old = current() or {}
                 if (old.get('mode') == args.mode and old.get('requested_transport', old.get('transport')) == args.transport
                         and set(old.get('udids', [])) == set(ids) and old.get('route') == args.route):
@@ -1108,9 +1206,8 @@ def main():
             run_id = 'run-' + uuid.uuid4().hex
             session = APP / run_id
             session.mkdir(mode=0o700)
-            if len(ids) > 1 or args.route == 'nemo':
-                lease = resources.enter_context((session / 'supervisor.lock').open('a+'))
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lease = resources.enter_context((session / 'supervisor.lock').open('a+'))
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             info = {'run_id': run_id, 'session_dir': str(session), 'pid': os.getpid(), 'mode': args.mode,
                     'transport': 'none' if args.transport == 'auto' else args.transport,
                     'requested_transport': args.transport, 'udids': ids}

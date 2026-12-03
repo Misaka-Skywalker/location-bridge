@@ -14,7 +14,7 @@ Use an ARM64 phone running Android 12 or later and an iPad or iPhone for testing
 
 1. [Download the Location Bridge APK](https://github.com/Misaka-Skywalker/location-bridge/releases/latest/download/location-bridge.apk) and install it on Android.
 2. Install Termux and Termux:API from the same distribution source so their signatures match. Open Termux manually once and wait for its initial setup. [Termux on F-Droid](https://f-droid.org/en/packages/com.termux/) · [Termux:API on F-Droid](https://f-droid.org/en/packages/com.termux.api/)
-3. Open **Setup** from the Location Bridge home screen or Settings. Follow the prompts to grant Android permissions, enable external app calls in Termux, and install the bridge scripts and ARM64 runtime. From the home screen, tap **Pair new device**, then choose USB or Wi-Fi. First-time Wi-Fi pairing requires iOS/iPadOS 27 or later. Enter the six-digit code from Termux on the device you want to add.
+3. Open **Setup** from the Location Bridge home screen or Settings. Follow the prompts to grant Android permissions, enable external app calls in Termux, and install the bridge scripts and ARM64 runtime. Open **Settings → Pair new device**, then choose USB or Wi-Fi. First-time Wi-Fi pairing requires iOS/iPadOS 27 or later. Enter the six-digit code from Termux on the device you want to add.
 4. Tap **Connect** after setup. The app prefers USB when it finds a cabled target and otherwise tries Wi-Fi. For Wi-Fi, connect both devices to the same network or join the Android phone’s hotspot from the target.
 
 To send to several paired devices, select them together over Wi-Fi. You can disconnect devices individually.

@@ -38,6 +38,24 @@ public final class TargetCommandTest {
             throw new AssertionError("Nemo test arguments changed");
         if (!new TermuxLaunchState("pending",10,"test_auto","nonce",null).busy(TermuxCommand.WIFI,11))
             throw new AssertionError("Pending link test must block duplicate starts");
+        String run = "run-" + first.substring(0,32);
+        TermuxLaunchSlots slots=new TermuxLaunchSlots();
+        slots.issue(TermuxCommand.AUTO,10,"first");
+        if (slots.busy(TermuxCommand.TEST_AUTO,11,run) || !slots.busy(TermuxCommand.TEST_AUTO,11,null))
+            throw new AssertionError("Confirmed switch must work immediately on an active live connection");
+        slots.issue(TermuxCommand.TEST_AUTO,12,"second");
+        if (!slots.busy(TermuxCommand.TEST_AUTO,13,run)) throw new AssertionError("Duplicate test was accepted");
+        List<String> switching = Arrays.asList(TermuxCommand.TEST_WIFI.arguments(Arrays.asList(first, second),run));
+        if (!switching.subList(switching.size()-2,switching.size()).equals(Arrays.asList("--replace-run",run)))
+            throw new AssertionError("Expected run missing on confirmed link test");
+        if (Arrays.asList(TermuxCommand.TEST_AUTO.arguments(Collections.singletonList(first))).contains("--replace-run"))
+            throw new AssertionError("Ordinary test must not stop a connection");
+        for (TermuxCommand c : Arrays.asList(TermuxCommand.USB, TermuxCommand.STOP, TermuxCommand.WIFI)) {
+            try { c.arguments(Collections.singletonList(first),run); throw new AssertionError("Non-test replacement"); }
+            catch (IllegalArgumentException expected) { }
+        }
+        try { TermuxCommand.TEST_WIFI.arguments(Collections.singletonList(first),"run-x"); throw new AssertionError("Invalid guard"); }
+        catch (IllegalArgumentException expected) { }
         rejects(TermuxCommand.WIFI, Collections.nCopies(9, first));
         System.out.println("Target command tests passed");
     }

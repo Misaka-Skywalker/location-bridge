@@ -59,12 +59,15 @@ final class TermuxBridge {
         return launch(context,command,java.util.Collections.emptyList());
     }
     static String launch(Context context, TermuxCommand command, java.util.List<String> ids) {
+        return launch(context,command,ids,null);
+    }
+    static String launch(Context context, TermuxCommand command, java.util.List<String> ids, String replaceRun) {
         if (command == null) throw new IllegalArgumentException("command required");
-        String[] arguments=command.arguments(ids);
+        String[] arguments=command.arguments(ids,replaceRun);
         synchronized (LOCK) {
             SharedPreferences p=prefs(context); long now=SystemClock.elapsedRealtime();
             TermuxLaunchSlots slots=read(p);
-            if (slots.busy(command,now)) return "busy";
+            if (slots.busy(command,now,replaceRun)) return "busy";
             try { context.getPackageManager().getServiceInfo(SERVICE,0); }
             catch (PackageManager.NameNotFoundException e) { return "missing_termux"; }
             if (context.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) return "permission_required";
@@ -127,7 +130,17 @@ final class TermuxBridge {
                 if (result != null && result.containsKey("err") && result.get("err") instanceof Integer) err=result.getInt("err");
                 if (result != null && result.containsKey("exitCode") && result.get("exitCode") instanceof Integer) exit=result.getInt("exitCode");
             } catch (RuntimeException ignored) { err=null; exit=null; }
-            if (slots.receive(id,SystemClock.elapsedRealtime(),err,exit)) write(p,slots);
+            long now=SystemClock.elapsedRealtime();
+            boolean refused=slots.start.accepts(id,now) && slots.start.operation!=null
+                    && slots.start.operation.startsWith("test_") && Integer.valueOf(30).equals(exit)
+                    && Integer.valueOf(-1).equals(err);
+            if (slots.receive(id,now,err,exit)) {
+                write(p,slots);
+                if (refused) {
+                    Language.init(context);
+                    android.widget.Toast.makeText(context,LinkTestText.notSwitched(Language.code()),android.widget.Toast.LENGTH_LONG).show();
+                }
+            }
         }
     }
 }

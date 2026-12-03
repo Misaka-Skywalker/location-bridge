@@ -17,9 +17,11 @@ class TargetDirectoryTests(unittest.TestCase):
     def test_status_does_not_create_selectable_device_without_pair_record(self):
         one, two, three = 'a' * 40, 'b' * 40, 'c' * 40
         paired = lambda _: [dict(id=one, name='iPad', usb=True, wifi=False)]
-        states = lambda: {one.upper(): 'connected', two: 'stopping', three: 'stopped'}
+        run_id = 'run-' + 'a' * 32
+        states = lambda: (run_id, {one.upper(): 'connected', two: 'stopping', three: 'stopped'})
         value = picker.directory(None, paired, states)
         self.assertEqual(value['version'], 1)
+        self.assertEqual(value['active_run'], run_id)
         self.assertEqual(value['devices'], [
             dict(id=one, name='iPad', usb=True, wifi=False, state='connected'),
             dict(id=two, name='', usb=False, wifi=False, state='stopping'),
@@ -29,5 +31,6 @@ class TargetDirectoryTests(unittest.TestCase):
         def failed(_):
             raise OSError('runtime unavailable')
         with self.assertRaises(OSError):
-            picker.directory(None, failed, dict)
-        self.assertEqual(picker.directory(None, lambda _: [], dict)['devices'], [])
+            picker.directory(None, failed, lambda: (None, {}))
+        self.assertEqual(picker.directory(None, lambda _: [], lambda: (None, {})),
+                         {'version': 1, 'devices': []})

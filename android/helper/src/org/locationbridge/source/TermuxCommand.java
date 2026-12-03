@@ -37,7 +37,15 @@ enum TermuxCommand {
     static boolean validId(String value) {
         return value != null && value.matches("(?i)(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})");
     }
+    static boolean validRun(String run) {
+        return run != null && run.matches("run-[0-9a-f]{32}");
+    }
     String[] arguments(List<String> ids) {
+        return arguments(ids, null);
+    }
+    String[] arguments(List<String> ids, String replaceRun) {
+        if (replaceRun != null && (!isTest() || !validRun(replaceRun)))
+            throw new IllegalArgumentException("Invalid run replacement");
         if (ids.size() > MAX_TARGETS || ("usb".equals(transport()) && ids.size() > 1)
                 || (isTest() && ids.isEmpty()) || (this == STATUS && !ids.isEmpty()))
             throw new IllegalArgumentException("Invalid target selection");
@@ -48,6 +56,10 @@ enum TermuxCommand {
                 throw new IllegalArgumentException("Invalid target selection");
             result.add("--udid");
             result.add(id);
+        }
+        if (replaceRun != null) {
+            result.add("--replace-run");
+            result.add(replaceRun);
         }
         return result.toArray(new String[0]);
     }

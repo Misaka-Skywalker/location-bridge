@@ -46,7 +46,7 @@ final class TargetDirectory {
     }
 
     interface Callback {
-        void result(List<Device> devices, String error);
+        void result(List<Device> devices, String activeRun, String error);
     }
 
     private static final class Request {
@@ -58,13 +58,13 @@ final class TargetDirectory {
         Request(String id, PendingIntent result, Callback callback) {
             this.result = result;
             this.callback = callback;
-            timeout = () -> finish(id, Collections.emptyList(), UNAVAILABLE);
+            timeout = () -> finish(id, Collections.emptyList(), null, UNAVAILABLE);
         }
     }
 
     static void query(Activity context, Callback callback) {
         if (context.checkSelfPermission(TermuxBridge.PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-            callback.result(Collections.emptyList(), "permission_required");
+            callback.result(Collections.emptyList(), null, "permission_required");
             return;
         }
         String id = UUID.randomUUID().toString();
@@ -83,27 +83,31 @@ final class TargetDirectory {
                 .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", reply);
         try {
-            if (context.startService(intent) == null) finish(id, Collections.emptyList(), UNAVAILABLE);
+            if (context.startService(intent) == null) finish(id, Collections.emptyList(), null, UNAVAILABLE);
         } catch (RuntimeException e) {
-            finish(id, Collections.emptyList(), UNAVAILABLE);
+            finish(id, Collections.emptyList(), null, UNAVAILABLE);
         }
     }
 
-    private static void finish(String id, List<Device> devices, String error) {
+    private static void finish(String id, List<Device> devices, String activeRun, String error) {
         Request request = requests.remove(id);
         if (request == null) return;
         MAIN.removeCallbacks(request.timeout);
         request.result.cancel();
-        request.callback.result(devices, error);
+        request.callback.result(devices, activeRun, error);
     }
 
-    private static List<Device> parse(String output) throws JSONException {
+    private static JSONObject parse(String output) throws JSONException {
         if (output == null || output.length() > 65000) throw new JSONException("Invalid directory size");
         JSONTokener reader=new JSONTokener(output);
         Object document=reader.nextValue();
         if (!(document instanceof JSONObject) || reader.nextClean()!=0) throw new JSONException("Invalid directory");
         JSONObject root = (JSONObject)document;
         if (root.getInt("version") != 1) throw new JSONException("Unsupported schema");
+        return root;
+    }
+
+    private static List<Device> readDevices(JSONObject root) throws JSONException {
         JSONArray rows = root.getJSONArray("devices");
         if (rows.length() > 256) throw new JSONException("Directory too large");
         List<Device> entries = new ArrayList<>();
@@ -131,16 +135,23 @@ final class TargetDirectory {
         if (request == null) return;
         List<Device> devices = Collections.emptyList();
         String error = UNAVAILABLE;
+        String activeRun = null;
         try {
             Bundle result = intent.getBundleExtra("result");
             if (SystemClock.elapsedRealtime() <= request.deadline && result != null &&
                     result.getInt("err", 0) == -1 && result.getInt("exitCode", -1) == 0) {
-                devices = parse(result.getString("stdout"));
+                JSONObject root = parse(result.getString("stdout"));
+                if (!root.isNull("active_run")) {
+                    String run = root.getString("active_run");
+                    if (!TermuxCommand.validRun(run)) throw new JSONException("Invalid active run");
+                    activeRun = run;
+                }
+                devices = readDevices(root);
                 error = null;
             }
         } catch (JSONException | RuntimeException ignored) {
             // An incomplete result cannot authorize a partial selection.
         }
-        finish(id, devices, error);
+        finish(id, devices, activeRun, error);
     }
 }

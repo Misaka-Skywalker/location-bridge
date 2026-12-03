@@ -2,6 +2,11 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 0.8.3
+
+- Link test now shows the receivers, route and start button together. When a bridge is already active, **Disconnect and test** waits for the confirmed session to clear and close before starting the test.
+- Moved **Pair new device** to Settings beside **Paired devices**. USB and Wi-Fi pairing buttons now match the dark instrument panel.
+
 ## 0.8.2
 
 - The pairing screen shows how long the current request can wait and lets you stop waiting for a pairing result. If the foreground Termux callback is lost, the helper can read the finished request’s exit code.

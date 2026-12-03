@@ -8,6 +8,9 @@ import sys
 import time
 import json
 import math
+import contextlib
+from io import StringIO
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'android/repo'))
 
 spec = importlib.util.spec_from_file_location('bridge_service', Path(__file__).resolve().parents[1] / 'android/repo/bridge_service.py')
@@ -292,6 +295,145 @@ while not (p/'stop.json').exists(): time.sleep(.05)
             finally:
                 if proc.poll() is None: proc.kill(); proc.wait()
                 proc.stdout.close(); proc.stderr.close()
+
+
+class NemoReplacementTests(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.app = Path(temp)
+        self.enterContext(mock.patch.object(service, 'APP', self.app))
+        self.run_id = 'run-' + 'a' * 32
+        self.other_id = 'run-' + 'b' * 32
+        self.first = 'A' * 8 + '-' + '1' * 16
+        self.second = 'B' * 8 + '-' + '2' * 16
+        self.active = self.publish(self.run_id)
+        self.argv = ['bridge', 'start', '--mode', 'test', '--route', 'nemo',
+                     '--transport', 'wifi', '--udid', self.first, '--replace-run', self.run_id]
+        self.supervise = self.enterContext(mock.patch.object(service, 'supervise', new_callable=mock.AsyncMock))
+        self.supervise.return_value = 0
+        self.catalog = self.enterContext(mock.patch.object(service, 'catalog', return_value=[
+            dict(id=self.first, usb=True, wifi=True), dict(id=self.second, usb=False, wifi=True)]))
+
+    def publish(self, run_id):
+        session = self.app / run_id
+        session.mkdir()
+        info = {'run_id': run_id, 'session_dir': str(session), 'mode': 'fusion', 'transport': 'wifi',
+                'udids': [self.first, self.second]}
+        for directory in service.bridge_group.target_sessions(info).values():
+            directory.mkdir()
+        service.atomic_json(self.app / 'current.json', info)
+        return info
+
+    def finish_run(self, *, pending_target=None):
+        directories = [Path(self.active['session_dir']), *service.bridge_group.target_sessions(self.active).values()]
+        for directory in directories:
+            service.atomic_json(directory / 'final.status.json',
+                                dict(run_id=self.run_id, phase='stopped', clear_pending=directory == pending_target))
+
+    def run_cli(self, argv=None):
+        with mock.patch.object(sys, 'argv', argv or self.argv), contextlib.redirect_stderr(StringIO()):
+            return service.main()
+
+    @contextlib.contextmanager
+    def hold_active_run(self):
+        lease_path = Path(self.active['session_dir']) / 'supervisor.lock'
+        with service.lock_file() as lock, lease_path.open('a+') as lease:
+            for handle in (lock, lease):
+                service.fcntl.flock(handle, service.fcntl.LOCK_EX)
+            yield lock, lease
+
+    def test_waits_for_confirmed_cleanup_and_lock_release_before_starting(self):
+        session = Path(self.active['session_dir'])
+        with self.hold_active_run() as (old_lock, old_lease):
+            def stop_finished(_):
+                self.assertTrue(service.bridge_group.stop_requested(session, self.run_id))
+                self.supervise.assert_not_called()
+                self.finish_run()
+                service.fcntl.flock(old_lease, service.fcntl.LOCK_UN)
+                service.fcntl.flock(old_lock, service.fcntl.LOCK_UN)
+            with mock.patch.object(service.time, 'sleep', side_effect=stop_finished):
+                self.assertEqual(self.run_cli(), 0)
+        self.supervise.assert_awaited_once()
+        self.assertEqual(service.current()['route'], 'nemo')
+
+    def test_allows_the_same_run_to_finish_before_replacement(self):
+        self.finish_run()
+        self.assertEqual(self.run_cli(), 0)
+        self.supervise.assert_awaited_once()
+        self.assertFalse((Path(self.active['session_dir']) / 'stop.json').exists())
+
+    def test_rejects_unconfirmed_target_cleanup_even_when_group_marker_is_clear(self):
+        self.finish_run(pending_target=service.bridge_group.target_sessions(self.active)[self.second])
+        self.assertEqual(self.run_cli(), 30)
+        self.assertEqual(service.current()['run_id'], self.run_id)
+        self.supervise.assert_not_called()
+
+    def test_rejects_missing_target_cleanup_marker(self):
+        self.finish_run()
+        missing = service.bridge_group.target_sessions(self.active)[self.second] / 'final.status.json'
+        missing.unlink()
+        self.assertEqual(self.run_cli(), 30)
+        self.assertEqual(service.current()['run_id'], self.run_id)
+        self.supervise.assert_not_called()
+
+    def test_rejects_unknown_expected_run_without_stopping_the_current_run(self):
+        other = self.publish(self.other_id)
+        with service.lock_file() as old_lock:
+            service.fcntl.flock(old_lock, service.fcntl.LOCK_EX)
+            self.assertEqual(self.run_cli(), 30)
+        self.assertFalse((Path(other['session_dir']) / 'stop.json').exists())
+        self.supervise.assert_not_called()
+
+    def test_rejects_run_change_between_cleanup_and_start(self):
+        self.finish_run()
+        same_run_prepared = service.prepare_replacement
+        def start_interleaved(run_id):
+            same_run_prepared(run_id)
+            self.publish(self.other_id)
+        with mock.patch.object(service, 'prepare_replacement', side_effect=start_interleaved):
+            self.assertEqual(self.run_cli(), 30)
+        self.assertEqual(service.current()['run_id'], self.other_id)
+        self.assertFalse((self.app / self.other_id / 'stop.json').exists())
+        self.supervise.assert_not_called()
+
+    def test_rejects_replacement_without_nemo_and_explicit_targets(self):
+        for argv in (self.argv[:4] + self.argv[6:], self.argv[:8] + self.argv[10:],
+                     self.argv[:-1] + ['invalid']):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as error:
+                self.run_cli(argv)
+            self.assertEqual(error.exception.code, 2)
+        self.assertFalse((Path(self.active['session_dir']) / 'stop.json').exists())
+        self.supervise.assert_not_called()
+
+    def test_timeout_does_not_start_new_run(self):
+        with self.hold_active_run():
+            with mock.patch.object(service, 'REPLACE_STOP_TIMEOUT', .001):
+                self.assertEqual(self.run_cli(), 30)
+        self.assertEqual(service.current()['run_id'], self.run_id)
+        self.supervise.assert_not_called()
+
+    def test_snapshot_returns_id_only_while_current_run_holds_service_lock(self):
+        with self.hold_active_run():
+            self.assertEqual(service.target_snapshot(), (self.run_id,
+                             {self.first: 'connecting', self.second: 'connecting'}))
+        self.finish_run()
+        self.assertEqual(service.target_snapshot(), (None, {self.first: 'stopped', self.second: 'stopped'}))
+
+    def test_setup_lock_does_not_make_old_run_active_or_signal_it(self):
+        with service.lock_file() as setup_lock:
+            service.fcntl.flock(setup_lock, service.fcntl.LOCK_EX)
+            self.assertIsNone(service.target_snapshot()[0])
+            with mock.patch.object(service, 'REPLACE_STOP_TIMEOUT', .01):
+                self.assertEqual(self.run_cli(), 30)
+        self.assertFalse((Path(self.active['session_dir']) / 'stop.json').exists())
+        self.supervise.assert_not_called()
+
+    def test_pairing_removed_since_selection_does_not_stop_active_run(self):
+        self.catalog.return_value = [dict(id=self.first, usb=True, wifi=False)]
+        with self.hold_active_run(), mock.patch.object(service, 'REPLACE_STOP_TIMEOUT', .01):
+            self.assertEqual(self.run_cli(), 30)
+        self.assertFalse((Path(self.active['session_dir']) / 'stop.json').exists())
+        self.supervise.assert_not_called()
 
 
 class NemoTests(unittest.IsolatedAsyncioTestCase):

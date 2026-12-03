@@ -17,7 +17,7 @@ The Android permission allows the helper to run commands and access the Termux e
 
 On the iPad or iPhone, open **Settings → Privacy & Security → Developer Mode**. Turn it on, restart and confirm after unlocking. If the switch is missing, connect the target to a Mac and begin pairing in Xcode, then check Settings again. You can find the target’s UDID in Finder or iTunes device information. [Apple’s Developer Mode guide](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 
-Open **Pair new device** on the Android home screen. Each attempt pairs one receiver.
+Open **Settings → Pair new device** in the Android helper. Each attempt pairs one receiver.
 
 - **USB.** Connect the two devices with a data cable, then tap **USB pairing**. Android must control the USB connection. If the phone only charges, select the phone as the USB host or enable OTG in its settings. Allow USB access on Android. Unlock the iPad or iPhone and tap **Trust** when prompted.
 - **Wi-Fi.** Join both devices to the same Wi-Fi network, then tap **Wi-Fi pairing**. On the iPad or iPhone, open **Settings → Privacy & Security → Developer Mode** and look under **Other Devices**. On versions with a separate list, open **Settings → Developer → Paired Macs**. Select **Location Bridge** while the Android phone is advertising. Enter the six-digit code shown in Termux on that device. First-time Wi-Fi pairing requires iOS/iPadOS 27 or later. For older versions, use USB or an existing Wi-Fi pairing.
@@ -32,7 +32,7 @@ USB connects one device at a time. To send to several devices, join them to the 
 
 ## Link test
 
-Choose **Settings → Link test**, select the receivers, open their maps with location tracking enabled, then confirm. The synthetic route starts north of Point Nemo and travels clockwise around a **1 nautical mile (1.852 km)** radius. It returns to the start in 60 seconds, holds for five seconds and requests that simulated location be cleared. **Disconnect** ends the test early. A map can show the moving marker. A receiver that records tracks can retain the circle. [NOAA coordinates for Point Nemo](https://oceanservice.noaa.gov/facts/nemo.html)
+Choose **Settings → Link test**, select the receivers, open their maps with location tracking enabled, then tap **Start test**. With an active bridge, **Disconnect and test** ends the current connections first. When the session changes or cleanup cannot be confirmed, the test stops before sending the route. Reconnect from the home screen after testing. The synthetic route starts north of Point Nemo and travels clockwise around a **1 nautical mile (1.852 km)** radius. It returns to the start in 60 seconds, holds for five seconds and requests that simulated location be cleared. **Disconnect** ends the test early. A map can show the moving marker. A receiver that records tracks can retain the circle. [NOAA coordinates for Point Nemo](https://oceanservice.noaa.gov/facts/nemo.html)
 
 The home screen shows how many selected receivers passed. A pass means every test position was sent successfully to that target and the bridge sent the clear command. Check the receiver to see the plotted track and confirm normal location has resumed.
 
