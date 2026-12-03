@@ -143,7 +143,9 @@ public final class SetupActivity extends Activity {
             permissionButton.setVisibility(granted?View.GONE:View.VISIBLE);
             appSettingsButton.setVisibility(granted?View.GONE:View.VISIBLE);
         } else if(step==3) {
-            SetupFlow flow=new SetupFlow(SetupRunner.state(this),SetupRunner.installed(this));
+            SetupRunner.PairProgress progress=SetupRunner.pairProgress(this);
+            SetupFlow flow=progress.flow;
+            if (progress.nonce!=null) PairReceipt.check(this,progress.nonce);
             value=setupText(SetupText.Key.STATUS)+setupText(flow.state.text);
             installButton.setText(setupText(flow.installed?SetupText.Key.REPAIR:SetupText.Key.INSTALL));
             recoverButton.setVisibility(flow.state==SetupFlow.State.RUNNING?View.VISIBLE:View.GONE);

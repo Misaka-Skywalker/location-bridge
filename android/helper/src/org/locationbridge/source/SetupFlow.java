@@ -11,7 +11,8 @@ final class SetupFlow {
         TARGET("target", SetupText.Key.TARGET_ERROR), USB("usb", SetupText.Key.USB_ERROR),
         TRUST("trust", SetupText.Key.TRUST_ERROR), PAIRING("pairing", SetupText.Key.PAIRING_ERROR),
         NETWORK("network", SetupText.Key.NETWORK_ERROR), ARCH("arch", SetupText.Key.ARCH_ERROR),
-        EXPIRED("expired", SetupText.Key.EXPIRED), UPDATE_REQUIRED("update_required", SetupText.Key.UPDATE_REQUIRED),
+        EXPIRED("expired", SetupText.Key.EXPIRED), ABANDONED("abandoned", SetupText.Key.PAIR_STOPPED),
+        UPDATE_REQUIRED("update_required", SetupText.Key.UPDATE_REQUIRED),
         KEY_CHANGED("key_changed", SetupText.Key.KEY_CHANGED), ALREADY_PAIRED("already_paired", SetupText.Key.ALREADY_PAIRED);
         final String wire;
         final SetupText.Key text;
@@ -23,17 +24,35 @@ final class SetupFlow {
     }
     final State state;
     final boolean installed;
-    SetupFlow(String wire, boolean installed) { this.state=State.fromWire(wire); this.installed=installed; }
+    private final String lastPairState;
+    SetupFlow(String wire, boolean installed) { this(wire, installed, null); }
+    SetupFlow(String wire, boolean installed, String lastPairState) {
+        this.state=State.fromWire(wire);
+        this.installed=installed;
+        this.lastPairState=lastPairState;
+    }
     boolean canInstall() { return state!=State.RUNNING; }
     boolean canPair() { return installed && state!=State.RUNNING; }
-    SetupText.Key pairMessage(boolean attempted, boolean permitted) {
+    SetupText.Key lastPairMessage() {
+        return lastPairState == null ? null : State.fromWire(lastPairState).text;
+    }
+    SetupText.Key pairMessage(boolean permitted) {
         if (state == State.RUNNING) return state.text;
         if (!permitted) return SetupText.Key.PERMISSION_ERROR;
         if (!installed) {
             if (state == State.UPDATE_REQUIRED || state == State.KEY_CHANGED) return state.text;
             return SetupText.Key.RUNTIME_ERROR;
         }
-        return attempted ? state.text : SetupText.Key.CHOOSE_TRANSPORT;
+        SetupText.Key result = lastPairMessage();
+        return result == null ? SetupText.Key.CHOOSE_TRANSPORT : result;
+    }
+    static SetupText.Key waitMessage(String action, boolean targeted, long elapsed) {
+        if ("usb_pair".equals(action)) return SetupText.Key.WAIT_USB;
+        if ("wifi_pair".equals(action)) {
+            return SetupRecovery.wifiDiscoveryMayBeActive(targeted, elapsed)
+                    ? SetupText.Key.WAIT_WIFI_DISCOVERY : SetupText.Key.WAIT_WIFI_RESULT;
+        }
+        return "install".equals(action) ? SetupText.Key.WAIT_INSTALL : SetupText.Key.RUNNING;
     }
     boolean completed() { return state==State.USB_PAIRED || state==State.WIFI_PAIRED; }
 }

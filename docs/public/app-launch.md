@@ -20,9 +20,9 @@ On the iPad or iPhone, open **Settings → Privacy & Security → Developer Mode
 Open **Pair new device** on the Android home screen. Each attempt pairs one receiver.
 
 - **USB.** Connect the two devices with a data cable, then tap **USB pairing**. Android must control the USB connection. If the phone only charges, select the phone as the USB host or enable OTG in its settings. Allow USB access on Android. Unlock the iPad or iPhone and tap **Trust** when prompted.
-- **Wi-Fi.** Join both devices to the same Wi-Fi network, then tap **Wi-Fi pairing**. On the iPad or iPhone, open **Settings → Developer → Paired Macs** and select **Location Bridge** under **Other Devices**. Enter the six-digit code shown in Termux on that device. First-time Wi-Fi pairing requires iOS/iPadOS 27 or later. For older versions, use USB or an existing Wi-Fi pairing.
+- **Wi-Fi.** Join both devices to the same Wi-Fi network, then tap **Wi-Fi pairing**. On the iPad or iPhone, open **Settings → Privacy & Security → Developer Mode** and look under **Other Devices**. On versions with a separate list, open **Settings → Developer → Paired Macs**. Select **Location Bridge** while the Android phone is advertising. Enter the six-digit code shown in Termux on that device. First-time Wi-Fi pairing requires iOS/iPadOS 27 or later. For older versions, use USB or an existing Wi-Fi pairing.
 
-Return to the helper for the result. Open **Settings → Paired devices** to check the list. Pairing another receiver keeps the existing records and the default device.
+Return to the helper for the result. If the terminal has exited but the screen is still waiting, leave the pairing page open briefly to read the saved result, or tap **Stop waiting** and retry. Open **Settings → Paired devices** to check the list. Pairing another receiver keeps the existing records and the default device.
 
 ## Choose receiving devices
 

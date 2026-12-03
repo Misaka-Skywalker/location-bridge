@@ -25,12 +25,37 @@ final class SetupCommand {
             default: return "failed";
         }
     }
+    static int pairReceiptExitCode(String output) {
+        if (output == null || !output.matches("[0-9]{1,3}\\n?")) return -1;
+        int code = Integer.parseInt(output.trim());
+        return code <= 255 ? code : -1;
+    }
+
     static final String EXTRACT =
-            "set -eu\numask 077\n" +
+            "set -eu\n" +
+            "umask 077\n" +
+            "root=\"$HOME/location-bridge\"\n" +
+            "stage=\n" +
+            "receipt=\n" +
+            "finish() {\n" +
+            "    local result=$?\n" +
+            "    if [[ -n \"$receipt\" ]]; then\n" +
+            "        (printf '%d\\n' \"$result\" > \"$receipt.tmp\" && mv -f -- \"$receipt.tmp\" \"$receipt\") || :\n" +
+            "    fi\n" +
+            "    if [[ -n \"$stage\" ]]; then rm -rf -- \"$stage\"; fi\n" +
+            "    exit \"$result\"\n" +
+            "}\n" +
+            "trap finish EXIT\n" +
+            "if [[ \"$2\" == usb_pair || \"$2\" == wifi_pair ]]; then\n" +
+            "    [[ \"${4:-}\" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || exit 26\n" +
+            "    receipts=\"$root/service/pair-results\"\n" +
+            "    mkdir -p -- \"$receipts\"\n" +
+            "    find \"$receipts\" -maxdepth 1 -type f -mtime +1 -delete 2>/dev/null || :\n" +
+            "    receipt=\"$receipts/$4\"\n" +
+            "fi\n" +
             "command -v tar >/dev/null || pkg install -y tar || exit 21\n" +
-            "mkdir -p \"$HOME/location-bridge\"\n" +
-            "stage=$(mktemp -d \"$HOME/location-bridge/.setup.XXXXXXXX\")\n" +
-            "trap 'rm -rf -- \"$stage\"' EXIT\n" +
+            "mkdir -p -- \"$root\"\n" +
+            "stage=$(mktemp -d \"$root/.setup.XXXXXXXX\")\n" +
             "printf '%s' \"$1\" | base64 -d > \"$stage/bundle.tgz\"\n" +
             "tar -xzf \"$stage/bundle.tgz\" -C \"$stage\"\n" +
             "bash \"$stage/setup-environment.sh\" \"$2\" \"$3\"\n";

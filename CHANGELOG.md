@@ -2,6 +2,11 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 0.8.2
+
+- The pairing screen shows how long the current request can wait and lets you stop waiting for a pairing result. If the foreground Termux callback is lost, the helper can read the finished request’s exit code.
+- Confirmed that a second physical receiver, an iPhone, can pair over Wi-Fi while the original iPad stays in the device list.
+
 ## 0.8.1
 
 - Added **Pair new device** to the home screen. Choose USB or Wi-Fi directly. The paired-device list opens the same screen.

@@ -1,6 +1,8 @@
 package org.locationbridge.source;
 
-/** Runs on a regular JVM: javac SetupText.java SetupFlow.java SetupFlowTest.java. */
+import java.util.Locale;
+
+/** Exercises setup presentation on a regular JVM. */
 public final class SetupFlowTest {
     private static void check(boolean condition, String message) {
         if(!condition) throw new AssertionError(message);
@@ -10,6 +12,13 @@ public final class SetupFlowTest {
         for(SetupText.Key key:SetupText.Key.values()) for(String language:languages) {
             String text=SetupText.get(language,key);
             check(text!=null && !text.trim().isEmpty(),key+" missing "+language);
+        }
+        for (String language : languages) {
+            Locale locale = Locale.forLanguageTag(language);
+            check(String.format(locale, SetupText.get(language, SetupText.Key.WAIT_TIME_LEFT), "2:03").contains("2:03"),
+                    "countdown value appears in " + language);
+            check(String.format(locale, SetupText.get(language, SetupText.Key.LAST_PAIR_RESULT), "USB").contains("USB"),
+                    "retained result appears in " + language);
         }
         check(!SetupText.get("zh",SetupText.Key.TITLE).equals(SetupText.get("en",SetupText.Key.TITLE)),"language selection");
         for(SetupFlow.State state:SetupFlow.State.values()) {
@@ -24,11 +33,23 @@ public final class SetupFlowTest {
             for(String language:languages) check(!SetupText.get(language,state.text).trim().isEmpty(),"state text "+state+" "+language);
         }
         check("already_paired".equals(SetupCommand.result("wifi_pair",29)),"existing Wi-Fi record result");
-        check(new SetupFlow("wifi_paired",true).pairMessage(false,true)==SetupText.Key.CHOOSE_TRANSPORT,"new screen must not show old success");
-        check(new SetupFlow("wifi_paired",true).pairMessage(true,true)==SetupText.Key.WIFI_PAIRED,"show result of this attempt");
-        check(new SetupFlow("running",true).pairMessage(false,true)==SetupText.Key.RUNNING,"shared operation busy");
-        check(new SetupFlow("update_required",false).pairMessage(false,true)==SetupText.Key.UPDATE_REQUIRED,"explain stale components");
-        check(new SetupFlow("idle",true).pairMessage(false,false)==SetupText.Key.PERMISSION_ERROR,"explain missing permission");
+        check(new SetupFlow("idle",true).pairMessage(true)==SetupText.Key.CHOOSE_TRANSPORT,"guide pairing before the first attempt");
+        check(new SetupFlow("installed",true,"wifi_paired").pairMessage(true)==SetupText.Key.WIFI_PAIRED,"return to the last pair result after other setup work");
+        check(new SetupFlow("failed",true,"failed").pairMessage(true)==SetupText.Key.FAILED,"return to the last pairing failure");
+        check(new SetupFlow("running",true,"usb_paired").pairMessage(true)==SetupText.Key.RUNNING,"new attempt takes precedence while running");
+        SetupFlow stale=new SetupFlow("update_required",false,"expired");
+        check(stale.pairMessage(true)==SetupText.Key.UPDATE_REQUIRED,"explain stale components");
+        check(stale.lastPairMessage()==SetupText.Key.EXPIRED,"previous timeout remains visible with the update");
+        check(new SetupFlow("expired",true,"expired").canPair(),"pairing can retry after timeout");
+        check(new SetupFlow("abandoned",true,"abandoned").pairMessage(true)==SetupText.Key.PAIR_STOPPED,"show when the user stopped waiting");
+        check(new SetupFlow("abandoned",true,"abandoned").canPair(),"pairing can retry after stopping");
+        check(new SetupFlow("idle",true).pairMessage(false)==SetupText.Key.PERMISSION_ERROR,"explain missing permission");
+        check(SetupFlow.waitMessage("install",false,0)==SetupText.Key.WAIT_INSTALL,"identify shared installation wait");
+        check(SetupFlow.waitMessage("usb_pair",false,0)==SetupText.Key.WAIT_USB,"identify USB wait");
+        check(SetupFlow.waitMessage("wifi_pair",false,167_999)==SetupText.Key.WAIT_WIFI_DISCOVERY,"early Wi-Fi wait is a possible discovery window");
+        check(SetupFlow.waitMessage("wifi_pair",false,168_000)==SetupText.Key.WAIT_WIFI_RESULT,"later Wi-Fi wait no longer suggests looking for the broadcast");
+        check(SetupFlow.waitMessage("wifi_pair",true,168_000)==SetupText.Key.WAIT_WIFI_DISCOVERY,"target lookup extends possible discovery window");
+        check(SetupFlow.waitMessage("wifi_pair",true,248_000)==SetupText.Key.WAIT_WIFI_RESULT,"targeted discovery window also ends");
         check(new SetupFlow(null,false).state==SetupFlow.State.FAILED,"null state fails safely");
         check(new SetupFlow("unexpected",false).state==SetupFlow.State.FAILED,"unknown state fails safely");
         System.out.println("Setup flow and six-language text tests passed");
