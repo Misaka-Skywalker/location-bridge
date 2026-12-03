@@ -10,6 +10,16 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'android/repo'))
 import bridge_status as bs
 
 class BridgeStatusTests(unittest.TestCase):
+    def test_group_count_requires_current_and_coherent_worker_state(self):
+        info={'run_id':'example','mode':'fusion','transport':'wifi'}
+        worker=dict(run_id='example',updated_monotonic=10,connected=True,state='running',target_count=3,connected_count=2)
+        def report(now):
+            return bs.make_status(info,worker,None,phase='connecting',issue='none',now=now,utc_ms=1000)
+        self.assertIn('2/3',bs.brief(report(11)))
+        self.assertNotIn('target_count',report(21))
+        worker['connected_count']=4
+        self.assertNotIn('connected_count',report(11))
+
     def test_fresh_connection_and_stale_worker(self):
         info={'run_id':'run-'+'a'*32,'mode':'fusion','transport':'usb'}
         worker={'run_id':info['run_id'],'state':'running','connected':True,'updated_monotonic':100,

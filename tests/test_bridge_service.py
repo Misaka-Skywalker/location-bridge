@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import json
+import math
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'android/repo'))
 
 spec = importlib.util.spec_from_file_location('bridge_service', Path(__file__).resolve().parents[1] / 'android/repo/bridge_service.py')
@@ -14,6 +15,12 @@ service = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(service)
 
 class TargetTests(unittest.TestCase):
+    def test_duplicate_spellings_and_more_than_eight_targets_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, '重复'):
+            service.selected_udids(['A'*8 + '-' + '1'*16, 'a'*8 + '1'*16])
+        with self.assertRaisesRegex(ValueError, '最多'):
+            service.selected_udids([f'target-{i}' for i in range(9)])
+
     def test_explicit_target_and_local_configuration(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'bridge-config.json'
@@ -141,6 +148,111 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(service.usb_exited_with_error(1))
 
 class SupervisorTests(unittest.TestCase):
+    def test_target_stays_connecting_on_retry_and_only_fails_at_final_status(self):
+        group = service.bridge_group
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            service.atomic_json(target / 'worker.state.json', {'run_id': 'run', 'state': 'error'})
+            self.assertEqual(group.target_state(target, 'run', True, False, 10), 'connecting')
+            group.request_stop(target, 'run')
+            self.assertEqual(group.target_state(target, 'run', True, False, 10), 'stopping')
+            service.atomic_json(target / 'final.status.json',
+                                {'run_id': 'run', 'phase': 'error', 'clear_pending': True})
+            self.assertEqual(group.target_state(target, 'run', True, False, 10), 'clear_pending')
+
+    def test_shared_fix_retry_and_targeted_stop(self):
+        source = Path(__file__).resolve().parents[1] / 'android/repo'
+        first, second = 'A'*8 + '-' + '1'*16, 'B'*8 + '-' + '2'*16
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); bindir = root / 'bin'; bindir.mkdir()
+            runner = root / 'runner.py'
+            runner.write_text(f"""import sys, types
+sys.path.insert(0, {str(source)!r})
+targets = types.ModuleType('bridge_targets')
+targets.canonical_udid = str
+targets.catalog = lambda root: [dict(id=serial, wifi=True, usb=True) for serial in {(first, second)!r}]
+sys.modules['bridge_targets'] = targets
+import bridge_service
+raise SystemExit(bridge_service.main())
+""")
+            worker = bindir / 'proot-distro'
+            worker.write_text(f"""#!{sys.executable}
+import json, os, sys, time
+from pathlib import Path
+def arg(name): return sys.argv[sys.argv.index(name)+1]
+root = Path(os.environ['LOCATION_BRIDGE_DIR'])
+directory = root / arg('--session-dir').removeprefix('/mnt/lb/')
+fix = root / arg('--fix-file').removeprefix('/mnt/lb/')
+rid, serial = arg('--run-id'), arg('--identifier')
+attempt = directory / 'attempt'
+if serial == {first!r} and not attempt.exists():
+    attempt.touch()
+    raise SystemExit(1)
+def status(state, connected):
+    path = directory / 'tmp-state.json'
+    path.write_text(json.dumps(dict(run_id=rid, connected=connected, state=state, clear_pending=False,
+                                    updated_monotonic=time.monotonic())))
+    path.replace(directory / 'worker.state.json')
+status('waiting', True)
+while not (directory / 'stop.json').exists():
+    if fix.exists():
+        sample = json.loads(fix.read_text())
+        path = directory / 'seen'
+        if not path.exists(): path.write_text(json.dumps(sample))
+    status('running', True)
+    time.sleep(.04)
+status('stopped', False)
+""")
+            worker.chmod(0o755)
+            for command in ('termux-wake-lock', 'termux-wake-unlock'):
+                path = bindir / command
+                path.write_text(f'#!/bin/sh\necho {command} >> "$LOCATION_BRIDGE_DIR/wake.log"\n')
+                path.chmod(0o755)
+            env = os.environ | {'LOCATION_BRIDGE_DIR': str(root), 'PATH': str(bindir) + os.pathsep + os.environ['PATH']}
+            cli = [sys.executable, str(runner)]
+            proc = subprocess.Popen(cli + ['start', '--mode', 'test', '--transport', 'auto',
+                                           '--udid', first, '--udid', second], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            def states():
+                result = subprocess.check_output([sys.executable, '-c',
+                    'import bridge_service, json; print(json.dumps(bridge_service.target_states()))'],
+                    env=env | {'PYTHONPATH': str(source)}, text=True, timeout=3)
+                return json.loads(result)
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    pointer = service.read_json(root / 'service/current.json')
+                    if pointer:
+                        root_session = Path(pointer['session_dir'])
+                        seen = list(root_session.glob('*/seen'))
+                        if len(seen) == 2:
+                            break
+                    if proc.poll() is not None:
+                        self.fail(proc.communicate())
+                    time.sleep(.05)
+                else:
+                    self.fail('both workers did not read the shared fix')
+                self.assertEqual(pointer['transport'], 'wifi')
+                self.assertEqual({json.loads(path.read_text())['run_id'] for path in seen}, {pointer['run_id']})
+                self.assertEqual(states(), {first: 'connected', second: 'connected'})
+                stop = subprocess.run(cli + ['stop', '--udid', first], env=env,
+                                      capture_output=True, text=True, timeout=8)
+                self.assertEqual(stop.returncode, 0, stop.stderr)
+                self.assertEqual(states(), {first: 'stopped', second: 'connected'})
+                self.assertEqual((root / 'wake.log').read_text().splitlines(), ['termux-wake-lock'])
+                stop = subprocess.run(cli + ['stop'], env=env, capture_output=True, text=True, timeout=8)
+                self.assertEqual(stop.returncode, 0, stop.stderr)
+                self.assertEqual(proc.wait(timeout=5), 0)
+                self.assertEqual(states(), {first: 'stopped', second: 'stopped'})
+                self.assertEqual((root / 'wake.log').read_text().splitlines(),
+                                 ['termux-wake-lock', 'termux-wake-unlock'])
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=8)
+                proc.stdout.close()
+                proc.stderr.close()
+
     def test_start_duplicate_stop_with_fake_worker(self):
         script = Path(__file__).resolve().parents[1] / 'android/repo/bridge_service.py'
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,6 +292,139 @@ while not (p/'stop.json').exists(): time.sleep(.05)
             finally:
                 if proc.poll() is None: proc.kill(); proc.wait()
                 proc.stdout.close(); proc.stderr.close()
+
+
+class NemoTests(unittest.IsolatedAsyncioTestCase):
+    def test_nemo_route_closes_clockwise_at_one_nautical_mile(self):
+        center_lat, center_lon = math.radians(-48.87666666666667), math.radians(-123.39333333333333)
+        points = [service.nemo_point(tick, 60) for tick in range(61)]
+        self.assertEqual(points[0], points[-1])
+        self.assertGreater(points[0][0], math.degrees(center_lat))
+        self.assertGreater(points[15][1], math.degrees(center_lon))
+        self.assertLess(points[30][0], math.degrees(center_lat))
+        self.assertLess(points[45][1], math.degrees(center_lon))
+        for lat, lon in points:
+            self.assertTrue(-90 <= lat <= 90 and -180 <= lon <= 180)
+            lat, lon = math.radians(lat), math.radians(lon)
+            half_chord = math.sin((lat-center_lat)/2)**2 + (
+                math.cos(center_lat) * math.cos(lat) * math.sin((lon-center_lon)/2)**2)
+            self.assertAlmostEqual(2 * 6371008.8 * math.asin(math.sqrt(half_chord)), 1852, places=4)
+
+    async def test_nemo_times_out_without_injecting_when_no_target_is_ready(self):
+        import asyncio
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory)
+            info = {'run_id': 'run', 'session_dir': str(session), 'udids': ['offline']}
+            with mock.patch.object(service, 'NEMO_CONNECT_TIMEOUT', .02):
+                outcome = await asyncio.wait_for(service.generate_nemo_track(info, 60, asyncio.Event()), 1)
+            self.assertEqual(outcome, 'connect_timeout')
+            self.assertTrue(service.bridge_group.stop_requested(session, 'run'))
+            self.assertFalse((session / 'fix.json').exists())
+
+    async def test_nemo_honors_stop_before_sending_first_point(self):
+        import asyncio
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory)
+            info = {'run_id': 'run', 'session_dir': str(session), 'udids': ['selected']}
+            service.atomic_json(session / 'worker.state.json', {'run_id': 'run', 'connected': True,
+                'clear_pending': False, 'updated_monotonic': service.elapsed_time()})
+            service.bridge_group.request_stop(session, 'run')
+            outcome = await asyncio.wait_for(service.generate_nemo_track(info, 60, asyncio.Event()), 1)
+            self.assertIsNone(outcome)
+            self.assertFalse((session / 'fix.json').exists())
+
+    def test_nemo_clear_is_required_for_confirmation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory)
+            info = {'run_id': 'run', 'session_dir': str(session), 'udids': ['target']}
+            state = {'run_id': 'run', 'state': 'stopped', 'test_ack_count': 61,
+                     'last_sequence': 61, 'clear_pending': False}
+            service.atomic_json(session / 'worker.state.json', state)
+            stopped = {'phase': 'stopped', 'clear_pending': False}
+            passed = service.nemo_result(info, 60, True, False, stopped)
+            self.assertEqual(passed, {'result': 'passed', 'confirmed': 1, 'total': 1})
+            self.assertEqual(service.nemo_result(info, 60, False, True, stopped),
+                             {'result': 'cancelled', 'confirmed': 0, 'total': 1})
+            pending = {'phase': 'error', 'clear_pending': True}
+            self.assertEqual(service.nemo_result(info, 60, True, False, pending),
+                             {'result': 'failed', 'confirmed': 0, 'total': 1})
+
+    async def test_only_targets_with_the_full_track_and_clear_are_confirmed(self):
+        import asyncio
+        import types
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); session = root / 'run'; session.mkdir()
+            info = {'run_id': 'run', 'session_dir': str(session), 'mode': 'test',
+                    'transport': 'wifi', 'route': 'nemo', 'udids': ['healthy', 'misses-a-point']}
+            for target_dir in service.bridge_group.target_sessions(info).values():
+                target_dir.mkdir()
+            (root / 'source-config.json').write_text(json.dumps(
+                {'package': 'org.locationbridge.source', 'helper_key': '11'*32}))
+            now = lambda: time.monotonic() * 3
+            calls = []
+            published = []
+            attempts = {}
+            async def bounded(*args, **kwargs):
+                calls.append(args[0])
+                return 0, b'', b''
+            async def publish(view, key):
+                published.append(view)
+
+            class Process:
+                returncode = None
+
+                def __init__(self, child, identifier):
+                    self.task = asyncio.create_task(self.receive(child, identifier))
+
+                async def receive(self, child, identifier):
+                    state = {'run_id': 'run', 'connected': True, 'clear_pending': False, 'state': 'waiting'}
+                    received = []
+                    while not service.bridge_group.stop_requested(child, 'run'):
+                        fix = service.read_json(session / 'fix.json')
+                        if fix and fix['sequence'] not in received and (
+                                identifier == 'healthy' or fix['sequence'] != 2):
+                            received.append(fix['sequence'])
+                            state.update(state='running', clear_pending=True, last_sequence=fix['sequence'],
+                                         last_source='test', test_ack_count=len(received))
+                        service.atomic_json(child / 'worker.state.json', dict(state, updated_monotonic=now()))
+                        await asyncio.sleep(.01)
+                    attempts[identifier] = received
+                    service.atomic_json(child / 'worker.state.json', dict(
+                        state, connected=False, state='stopped', clear_pending=False, updated_monotonic=now()))
+                    self.returncode = 0
+
+                async def wait(self):
+                    await self.task
+                    return self.returncode
+
+            async def launch(*args, **kwargs):
+                identifier = args[args.index('--identifier') + 1]
+                return Process(service.bridge_group.target_sessions(info)[identifier], identifier)
+
+            options = types.SimpleNamespace(mode='test', route='nemo', transport='wifi', duration=2)
+            with mock.patch.object(service, 'TASK', root), mock.patch.object(service, 'APP', root), \
+                 mock.patch.object(service, 'elapsed_time', now), mock.patch.object(service, 'bounded', bounded), \
+                 mock.patch.object(service, 'publish_status', publish), \
+                 mock.patch.object(asyncio, 'create_subprocess_exec', launch):
+                result = await asyncio.wait_for(service.supervise(options, info), 8)
+            self.assertNotEqual(result, 0)
+            self.assertEqual(attempts, {'healthy': [1, 2, 3], 'misses-a-point': [1, 3]})
+            self.assertEqual(calls, ['termux-wake-lock', 'termux-wake-unlock'])
+            expected = {'result': 'partial', 'confirmed': 1, 'total': 2}
+            self.assertEqual(service.read_json(session / 'final.status.json')['link_test'], expected)
+            self.assertEqual(published[-1]['link_test'], expected)
+            self.assertTrue(all('link_test' not in update for update in published[:-1]))
+            with mock.patch.object(service, 'TASK', root), mock.patch.object(service, 'APP', root), \
+                 mock.patch.object(service, 'current', return_value=info), \
+                 mock.patch.object(service, 'running', return_value=False), \
+                 mock.patch.object(service, 'publish_status', publish):
+                await asyncio.to_thread(service.status)
+            self.assertEqual(published[-1]['link_test'], expected)
 
 if __name__ == '__main__': unittest.main()
 
@@ -457,4 +702,43 @@ class UsbLogTests(unittest.TestCase):
                     await service.supervise(types.SimpleNamespace(mode='hybrid',transport='usb',duration=90,udid='test'),info)
                 self.assertEqual(spawned.call_count,1)
                 self.assertEqual(json.loads((session/'final.status.json').read_text())['issue'], 'usb_busy')
+        asyncio.run(run())
+
+    def test_auto_falls_back_when_the_cabled_device_is_not_the_selected_target(self):
+        import asyncio
+        import types
+        from unittest import mock
+        import bridge_usb
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp); session = root / 'run'; session.mkdir()
+                info = {'run_id': 'run-' + 'a'*32, 'session_dir': str(session),
+                        'mode': 'hybrid', 'transport': 'none', 'udids': ['selected']}
+                (root / 'source-config.json').write_text(json.dumps(
+                    {'package': 'org.locationbridge.source', 'helper_key': '11'*32}))
+                calls = []
+                async def bounded(*args, **kwargs):
+                    if '--probe-usb' in args:
+                        calls.append(('probe', args[args.index('--identifier') + 1]))
+                        return 3, b'', b''
+                    return 0, b'', b''
+                async def launch(*args, **kwargs):
+                    if args[0] == 'termux-usb':
+                        return types.SimpleNamespace(returncode=0)
+                    calls.append(('worker', args[args.index('--transport') + 1],
+                                  args[args.index('--identifier') + 1]))
+                    service.atomic_json(session / 'worker.state.json',
+                                        {'run_id': info['run_id'], 'clear_pending': False})
+                    return types.SimpleNamespace(returncode=0)
+                with mock.patch.object(service, 'TASK', root), mock.patch.object(service, 'APP', root), \
+                     mock.patch.object(service, 'bounded', bounded), mock.patch.object(service, 'prepare_socket'), \
+                     mock.patch.object(Path, 'is_socket', return_value=True), \
+                     mock.patch.object(bridge_usb, 'request', return_value={'devices': ['/dev/bus/usb/001/002']}), \
+                     mock.patch.object(asyncio, 'create_subprocess_exec', launch):
+                    result = await service.supervise(
+                        types.SimpleNamespace(mode='hybrid', transport='auto', duration=90, udid='selected'), info)
+                self.assertEqual(result, 0)
+                self.assertEqual(calls, [('probe', 'selected'), ('worker', 'wifi', 'selected')])
+                self.assertEqual(info['transport'], 'wifi')
         asyncio.run(run())

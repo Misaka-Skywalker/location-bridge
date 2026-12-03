@@ -2,6 +2,7 @@
 """Run a bounded-I/O DVT location worker for a single native-supervisor session."""
 import argparse
 import asyncio
+import fcntl
 import json
 import logging
 import math
@@ -13,8 +14,11 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 
+from bridge_targets import canonical_udid, guest_target_id
+
 MAX_AGE = 10.0
 SOURCE_MAX_AGE = {'fused': 5.0, 'inertial': .5}
+USBMUX_SOCKET = '/mnt/usbmuxd'
 
 
 def elapsed_time():
@@ -86,6 +90,17 @@ def read_fix(path):
         return True, None
 
 
+def supervisor_active(lease):
+    try:
+        with lease.open('rb') as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def atomic_json(path, data):
     fd, temp = tempfile.mkstemp(prefix='.worker-', dir=path.parent)
     try:
@@ -123,15 +138,33 @@ async def bounded(coro, timeout=10):
     return await asyncio.wait_for(coro, timeout)
 
 
+def matching_identifier(expected, reported):
+    if reported == expected:
+        return True
+    canonical = canonical_udid(expected)
+    return canonical is not None and canonical_udid(reported) == canonical
+
+
+async def usb_target(identifier):
+    from pymobiledevice3.usbmux import list_devices
+
+    devices = await list_devices(usbmux_address=USBMUX_SOCKET)
+    matches = [device for device in devices if device.connection_type == 'USB'
+               and matching_identifier(identifier, device.serial)]
+    return matches[0] if len(matches) == 1 else None
+
+
 async def run_worker(args):
     from pymobiledevice3.lockdown import create_using_usbmux
     from pymobiledevice3.remote import userspace_tunnel
     from pymobiledevice3.remote.tunnel_service import CoreDeviceTunnelProxy, get_remote_pairing_tunnel_services
     from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
     from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
-    from pymobiledevice3.usbmux import select_device
 
     directory = args.session_dir
+    fix_file = getattr(args, 'fix_file', None) or directory / 'fix.json'
+    lease = getattr(args, 'supervisor_lock', None)
+    canonical = canonical_udid(args.identifier)
     status = Status(directory, args.run_id)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -142,7 +175,8 @@ async def run_worker(args):
 
     def stopping():
         request = read_json(directory / 'stop.json')
-        return stop.is_set() or isinstance(request, dict) and request.get('run_id') == args.run_id
+        return (stop.is_set() or isinstance(request, dict) and request.get('run_id') == args.run_id
+                or lease is not None and not supervisor_active(lease))
 
     class StopRequested(Exception):
         pass
@@ -170,22 +204,29 @@ async def run_worker(args):
         if args.transport == 'usb':
             if remotepairing_fallback:
                 raise RuntimeError('USB fallback forbidden')
-            device = await select_device(udid=serial, connection_type='USB', usbmux_address='/mnt/usbmuxd')
-            if device is None or device.connection_type != 'USB' or not device.matches_udid(serial):
+            device = await usb_target(serial)
+            if device is None:
                 raise RuntimeError('USB target not found')
-            client = await create_using_usbmux(serial=serial, connection_type='USB', autopair=False, usbmux_address='/mnt/usbmuxd')
+            record_id = guest_target_id(serial, 'usb') or device.serial
+            client = await create_using_usbmux(serial=device.serial, identifier=record_id,
+                                              connection_type='USB', autopair=False, usbmux_address=USBMUX_SOCKET)
             try:
+                if not matching_identifier(serial, client.udid):
+                    raise RuntimeError('USB identifier mismatch')
                 if not client.paired:
                     raise RuntimeError('USB lockdown pairing required')
                 return await CoreDeviceTunnelProxy.create(client), client
             except BaseException:
                 await client.close()
                 raise
-        services = await get_remote_pairing_tunnel_services(bonjour_timeout=5, udid=serial)
+        record_id = guest_target_id(serial, 'wifi') if canonical else serial
+        if record_id is None:
+            raise RuntimeError('paired wireless device not found')
+        services = await get_remote_pairing_tunnel_services(bonjour_timeout=5, udid=record_id)
         if not services:
             raise RuntimeError('paired wireless device not found')
         try:
-            if any(service.remote_identifier != serial for service in services):
+            if any(not matching_identifier(serial, service.remote_identifier) for service in services):
                 raise RuntimeError('wireless identifier mismatch')
             for extra in services[1:]:
                 await bounded(extra.close(), 5)
@@ -216,7 +257,6 @@ async def run_worker(args):
         while not stopping():
             tunnel = userspace_tunnel.UserspaceRsdTunnel(serial=args.identifier, autopair=False, remotepairing_fallback=False)
             dvt = location = None
-            connected = False
             first_error = None
             try:
                 status.write(state='reconnecting' if backoff > 2 else 'waiting', connected=False)
@@ -225,16 +265,20 @@ async def run_worker(args):
                     rsd = await interruptible(tunnel.aopen(), 20)
                 finally:
                     userspace_tunnel._create_no_root_tunnel_provider = initial_provider
+                if canonical and not matching_identifier(args.identifier, rsd.udid):
+                    raise RuntimeError('tunnel identifier mismatch')
                 dvt = DvtProvider(rsd)
                 await interruptible(dvt.__aenter__(), 15)
                 location = LocationSimulation(dvt)
                 await interruptible(location.__aenter__(), 15)
-                connected = True
                 status.write(connected=True, state='waiting')
                 # Clear first even if the previous process/transport died unexpectedly.
                 await clear(location)
+                applied_sequence = None
                 while not stopping():
-                    present, raw_fix = read_fix(directory / 'fix.json')
+                    if not userspace_tunnel.USERSPACE_ACTIVE:
+                        raise ConnectionError('tunnel closed')
+                    present, raw_fix = read_fix(fix_file)
                     fix = validate_fix(raw_fix, args.run_id, args.mode, elapsed_time())
                     if fix is None:
                         if status.data['clear_pending']:
@@ -242,8 +286,7 @@ async def run_worker(args):
                         status.write(state='stale' if present else 'waiting', last_error=None)
                     else:
                         seq, lat, lon = fix
-                        last = status.data['last_sequence']
-                        if last is None or seq > last:
+                        if applied_sequence is None or seq > applied_sequence:
                             # Durable write precedes any call which might inject a position.
                             status.write(clear_pending=True, state='running', last_error=None)
                             if validate_fix(raw_fix, args.run_id, args.mode, elapsed_time()) is None:
@@ -262,10 +305,16 @@ async def run_worker(args):
                                     status.write(state='stale')
                                     continue
                                 await interruptible(location.set(lat, lon), set_timeout)
+                                applied_sequence = seq
+                                receipt = {}
+                                if (args.mode == 'test' and raw_fix.get('route') == 'nemo'
+                                        and (status.data['last_sequence'] is None or seq > status.data['last_sequence'])):
+                                    receipt['test_ack_count'] = status.data.get('test_ack_count', 0) + 1
                                 status.write(last_sequence=seq, last_source=raw_fix['source'],
                                              last_accuracy_m=raw_fix['accuracy_m'],
                                              last_accuracy_kind=raw_fix.get('accuracy_kind'),
-                                             last_prediction_age_ms=raw_fix.get('prediction_age_ms'), state='running')
+                                             last_prediction_age_ms=raw_fix.get('prediction_age_ms'), state='running',
+                                             **receipt)
                                 if validate_fix(raw_fix, args.run_id, args.mode, elapsed_time()) is None:
                                     await clear(location)
                                     status.write(state='stale')
@@ -300,7 +349,6 @@ async def run_worker(args):
                     first_error = first_error or 'DvtCloseError'
                 if not await cleanup_step('tunnel close', tunnel.aclose()):
                     first_error = first_error or 'TunnelCloseError'
-                connected = False
                 status.write(connected=False, last_error=first_error)
             if stopping():
                 break
@@ -324,19 +372,26 @@ async def run_worker(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--identifier', required=True)
-    parser.add_argument('--transport', required=True, choices=('usb', 'wifi'))
-    parser.add_argument('--session-dir', type=Path, required=True)
-    parser.add_argument('--run-id', required=True)
-    parser.add_argument('--mode', choices=('gps', 'test', 'hybrid', 'fusion'), required=True)
+    parser.add_argument('--probe-usb', action='store_true')
+    parser.add_argument('--transport', choices=('usb', 'wifi'))
+    parser.add_argument('--session-dir', type=Path)
+    parser.add_argument('--fix-file', type=Path)
+    parser.add_argument('--supervisor-lock', type=Path)
+    parser.add_argument('--run-id')
+    parser.add_argument('--mode', choices=('gps', 'test', 'hybrid', 'fusion'))
     args = parser.parse_args()
-    if not args.identifier or not args.run_id or len(args.run_id) > 128:
-        parser.error('identifier and run-id must be nonempty; run-id must be at most 128 characters')
-    if not args.session_dir.is_dir():
-        parser.error('session-dir must already exist')
-    if args.transport == 'usb' and os.environ.get('USBMUXD_SOCKET_ADDRESS') != '/mnt/usbmuxd':
-        parser.error('USBMUXD_SOCKET_ADDRESS must be /mnt/usbmuxd')
+    if not args.identifier:
+        parser.error('identifier must be nonempty')
+    if (args.probe_usb or args.transport == 'usb') and os.environ.get('USBMUXD_SOCKET_ADDRESS') != USBMUX_SOCKET:
+        parser.error(f'USBMUXD_SOCKET_ADDRESS must be {USBMUX_SOCKET}')
     if version('pymobiledevice3') != '11.52.1':
         parser.error('requires pymobiledevice3 11.52.1')
+    if args.probe_usb:
+        return 0 if asyncio.run(usb_target(args.identifier)) is not None else 3
+    if not args.transport or not args.run_id or len(args.run_id) > 128 or not args.mode:
+        parser.error('transport, run-id and mode are required; run-id must be at most 128 characters')
+    if args.session_dir is None or not args.session_dir.is_dir():
+        parser.error('session-dir must already exist')
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     if args.transport == 'wifi' and sys.platform == 'linux':
         import bridge_discovery
@@ -345,4 +400,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

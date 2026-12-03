@@ -56,7 +56,11 @@ final class TermuxBridge {
         return out.toString();
     }
     static String launch(Context context, TermuxCommand command) {
+        return launch(context,command,java.util.Collections.emptyList());
+    }
+    static String launch(Context context, TermuxCommand command, java.util.List<String> ids) {
         if (command == null) throw new IllegalArgumentException("command required");
+        String[] arguments=command.arguments(ids);
         synchronized (LOCK) {
             SharedPreferences p=prefs(context); long now=SystemClock.elapsedRealtime();
             TermuxLaunchSlots slots=read(p);
@@ -69,9 +73,9 @@ final class TermuxBridge {
             PendingIntent callback=PendingIntent.getBroadcast(context,0,result,PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE);
             Intent request=new Intent(ACTION).setComponent(SERVICE)
                     .putExtra("com.termux.RUN_COMMAND_PATH",TermuxCommand.SCRIPT)
-                    .putExtra("com.termux.RUN_COMMAND_ARGUMENTS",command.arguments())
+                    .putExtra("com.termux.RUN_COMMAND_ARGUMENTS",arguments)
                     .putExtra("com.termux.RUN_COMMAND_WORKDIR","/data/data/com.termux/files/home")
-                    .putExtra("com.termux.RUN_COMMAND_BACKGROUND",false)
+                    .putExtra("com.termux.RUN_COMMAND_BACKGROUND",command.isTest())
                     .putExtra("com.termux.RUN_COMMAND_SESSION_ACTION","0")
                     .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT",callback);
             cancel(context,slots.slot(command));
@@ -84,6 +88,8 @@ final class TermuxBridge {
                 if (command.isStart()) slots.start=failed; else slots.auxiliary=failed;
                 write(p,slots); return "launch_failed";
             }
+            // The bounded synthetic test needs no terminal input. Keep the result display visible.
+            if (command.isTest()) return null;
             try {
                 Intent terminal=context.getPackageManager().getLaunchIntentForPackage("com.termux");
                 if (terminal == null) throw new IllegalStateException("terminal unavailable");

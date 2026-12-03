@@ -2,6 +2,11 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 0.8.0
+
+- Added an on-demand Point Nemo circle to test a USB or Wi-Fi link. The home screen reports how many selected receivers completed the test.
+- Choose a paired iPad or iPhone when connecting, or send the same position to up to eight Wi-Fi targets. Disconnect one device or all of them. The home screen shows the number connected out of the number selected.
+
 ## 0.7.0
 
 - The setup wizard guides first-time users through Termux permissions, bridge component installation, and USB or Wi-Fi pairing. Existing target configuration and pairing records can be reused. See the [setup guide](docs/public/app-launch.md).

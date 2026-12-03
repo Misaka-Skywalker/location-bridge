@@ -17,11 +17,13 @@ Use an ARM64 phone running Android 12 or later and an iPad or iPhone for testing
 3. Open **Setup** from the Location Bridge home screen or Settings. Follow the prompts to grant Android permissions, enable external app calls in Termux, and install the bridge scripts and ARM64 runtime. Choose USB or Wi-Fi pairing. First-time Wi-Fi pairing requires the target UDID and iOS/iPadOS 27 or later. Existing paired setups can be reused.
 4. Tap **Connect** after setup. The app prefers USB when it finds a cabled target and otherwise tries Wi-Fi. For Wi-Fi, connect both devices to the same network or join the Android phone’s hotspot from the target.
 
+To send to several paired devices, select them together over Wi-Fi. You can disconnect devices individually.
+
 See [first-time setup and connection troubleshooting](docs/public/app-launch.md) for permissions, pairing and status checks.
 
 ## Compatibility and limits
 
-- Fixed points and simulated tracks have been observed on an iPad over USB and Wi-Fi. The tested USB path runs without a LAN. A fresh 0.7.0 setup still needs end-to-end device testing on both transports, and an iPhone as the simulation target still needs device testing. Continuous real-world movement, long sessions and lock-screen operation remain unverified.
+- Fixed points and simulated tracks have been observed on an iPad over USB and Wi-Fi. The tested USB path runs without a LAN. An upgrade to 0.8.0 on Android preserved the paired-device directory and displayed the link-test confirmation. Fresh installs, simultaneous delivery to physical devices and an iPhone receiving the simulated location still need end-to-end testing. Continuous real-world movement, long sessions and lock-screen operation remain unverified.
 - The simulation service receives **latitude and longitude only**. Altitude, accuracy and motion readings are available in the helper as display data or metadata. The Bluetooth receiver can also supply a location input when the phone has no usable fix. [Source selection, inertial fallback and display terms](docs/public/adaptive-core.md) · [Instrument labels](docs/public/display-terms.md)
 - Choose from English, Simplified Chinese, Japanese, Korean, Russian and Spanish in **Settings → Language**. The app saves your choice and applies it while the service runs.
 

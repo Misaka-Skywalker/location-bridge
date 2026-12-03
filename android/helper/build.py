@@ -21,6 +21,7 @@ PRIVATE = HERE / 'private'
 
 SETUP_FILES = (
     'setup-environment.sh', 'setup-target.py', 'setup-target-usb.sh',
+    'list-targets.py', 'bridge_targets.py', 'bridge_group.py',
     'bridge-launch.sh', 'bridge-usb-daemon.sh', 'bridge_service.py', 'bridge_usb.py',
     'bridge_status.py', 'bridge_worker.py', 'bridge_discovery.py', 'bridge_fusion.py',
     'bridge_external.py', 'external_location.py', 'configure-source.sh', 'migrate-target.py',

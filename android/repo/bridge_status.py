@@ -35,10 +35,14 @@ def make_status(info, worker, fix, *, phase, issue, now, utc_ms):
             age=(now-fix['received_monotonic'])*1000+fix['age_at_receive_ms']
             if not math.isfinite(age) or not 0<=age<=1e12: age=None
         except (TypeError,KeyError): age=None
-    return {'protocol':1,'run_id':info.get('run_id') or 'none','sent_elapsed_ms':int(now*1000), 'sent_utc_ms':utc_ms,
+    report = {'protocol':1,'run_id':info.get('run_id') or 'none','sent_elapsed_ms':int(now*1000), 'sent_utc_ms':utc_ms,
             'phase':phase,'transport':info.get('transport','none'),'mode':info.get('mode','none'),
             'connected':connected,'worker_state':state,'source':source,'accuracy_m':accuracy,
             'accuracy_kind':kind,'fix_age_ms':age,'last_sequence':sequence,'clear_pending':pending,'issue':issue}
+    total, online = worker.get('target_count'), worker.get('connected_count')
+    if fresh and type(total) is int and type(online) is int and 2 <= total <= 8 and 0 <= online <= total:
+        report.update(target_count=total, connected_count=online)
+    return report
 
 
 def encode(status,key):
@@ -59,6 +63,8 @@ def brief(status):
     phase=phases.get(status['phase'],'状态未知')
     transport={'usb':'USB','wifi':'Wi-Fi'}.get(status['transport'])
     result=f"目标设备 {phase}" + (f'（{transport}）' if transport else '')
+    if 'target_count' in status:
+        result += f" · {status['connected_count']}/{status['target_count']}"
     source=sources.get(status['source'],'未知')
     max_age={'inertial':500,'fused':5000}.get(status['source'],10000)
     if status['phase']=='connected' and status['worker_state']=='running' and status['fix_age_ms'] is not None and status['fix_age_ms'] <= max_age:

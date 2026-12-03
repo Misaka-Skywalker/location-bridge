@@ -26,8 +26,14 @@ public final class MainActivity extends Activity {
     private String candidateToken;
     private boolean returnToSetupAfterCandidate;
     private TermuxCommand pendingTermuxCommand;
+    private TermuxCommand resumePickerCommand;
+    private boolean pendingDirectoryPermission, resumeDirectoryView;
+    private boolean resumed;
+    private int pickerGeneration;
+    private android.app.AlertDialog pickerDialog;
     private static final int TERMUX_PERMISSION_REQUEST=24;
     private static final int EXPORT_LOG_REQUEST=25;
+    private static final int DIRECTORY_PERMISSION_REQUEST=26;
     private String exportLogName;
     private boolean pendingLogStart;
     private String shownLogError;
@@ -38,7 +44,12 @@ public final class MainActivity extends Activity {
     };
     @Override public void onCreate(Bundle state) {
         super.onCreate(state); Language.init(this);
-        if (state != null) { exportLogName=state.getString("export_log_name"); pendingLogStart=state.getBoolean("pending_log_start"); }
+        if (state != null) {
+            exportLogName=state.getString("export_log_name"); pendingLogStart=state.getBoolean("pending_log_start");
+            pendingDirectoryPermission=state.getBoolean("pending_directory_permission");
+            String pending=state.getString("pending_termux_command");
+            if(pending!=null) try { pendingTermuxCommand=TermuxCommand.valueOf(pending); } catch(IllegalArgumentException ignored) { }
+        }
         receiveCandidate(getIntent());
         receiveBridgeStart(getIntent());
         getWindow().setStatusBarColor(McduPanel.BODY);
@@ -56,6 +67,8 @@ public final class MainActivity extends Activity {
         state.putString("instrument_page", panel.currentPage());
         state.putString("export_log_name", exportLogName);
         state.putBoolean("pending_log_start", pendingLogStart);
+        state.putBoolean("pending_directory_permission", pendingDirectoryPermission);
+        if(pendingTermuxCommand!=null) state.putString("pending_termux_command",pendingTermuxCommand.name());
     }
     private void buildPanel(String currentPage) {
         ScrollView scroll=new ScrollView(this);
@@ -182,8 +195,8 @@ public final class MainActivity extends Activity {
             case "LOC": startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));break;
             case "SETTINGS":
                 boolean paired=getSharedPreferences(PREFS,MODE_PRIVATE).contains(TOKEN);
-                String[] labels={setupText(SetupText.Key.TITLE),Language.tr("测试日志"),Language.tr("定位和通知权限"),Language.tr(paired?"Termux 配对信息":"与 Termux 配对"),Language.tr("系统定位设置"),Language.tr("GNSS 连续跟踪"),Language.tr("通过 USB 连接"),Language.tr("通过 Wi-Fi 连接"),Language.tr("Termux 启动设置"),Language.tr("语言")};
-                String[] actions={"SETUP_WIZARD","LOG","AUTH","PAIR","LOC","TRACK","TERM","CONNECT_WIFI","TERM_HELP","LANG"};
+                String[] labels={setupText(SetupText.Key.TITLE),Language.tr("测试日志"),Language.tr("定位和通知权限"),Language.tr(paired?"Termux 配对信息":"与 Termux 配对"),Language.tr("系统定位设置"),Language.tr("GNSS 连续跟踪"),Language.tr("通过 USB 连接"),Language.tr("通过 Wi-Fi 连接"),pickerText(TargetPickerText.Key.PAIRED),pickerText(TargetPickerText.Key.LINK_TEST),Language.tr("Termux 启动设置"),Language.tr("语言")};
+                String[] actions={"SETUP_WIZARD","LOG","AUTH","PAIR","LOC","TRACK","TERM","CONNECT_WIFI","PAIRED_DEVICES","LINK_TEST","TERM_HELP","LANG"};
                 new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
                         .setTitle(Language.tr("设置"))
                         .setItems(labels,(dialog,index)->runPanelAction(actions[index]))
@@ -214,6 +227,8 @@ public final class MainActivity extends Activity {
                         }).setNegativeButton(Language.tr("返回"),null).show();
                 break;
             case "BLE": startActivity(new Intent(this,BleReceiverActivity.class));break;
+            case "PAIRED_DEVICES": requestDirectoryView();break;
+            case "LINK_TEST": requestBridgeCommand(TermuxCommand.TEST_AUTO);break;
             case "CONNECT": requestBridgeCommand(TermuxCommand.AUTO);break;
             case "TERM": requestBridgeCommand(TermuxCommand.USB);break;
             case "CONNECT_WIFI": requestBridgeCommand(TermuxCommand.WIFI);break;
@@ -251,13 +266,6 @@ public final class MainActivity extends Activity {
         if(getPackageManager().getLaunchIntentForPackage("com.termux")==null) {
             Toast.makeText(this,Language.tr("请先安装 Termux"),Toast.LENGTH_LONG).show();return;
         }
-        if(command.isStart()) {
-            JSONObject state=BridgeStatusReceiver.snapshot(this);
-            String phase=state.optString("phase");
-            if(state.optBoolean("fresh") && (phase.equals("connecting") || phase.equals("connected") || phase.equals("reconnecting") || phase.equals("stopping"))) {
-                Toast.makeText(this,Language.tr("连接已在运行，请先断开再切换"),Toast.LENGTH_LONG).show();return;
-            }
-        }
         if(checkSelfPermission(TermuxBridge.PERMISSION)!=PackageManager.PERMISSION_GRANTED) {
             new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
                     .setTitle(Language.tr("允许调用 Termux"))
@@ -268,9 +276,203 @@ public final class MainActivity extends Activity {
                     }).setNegativeButton(Language.tr("取消"),null).show();
             return;
         }
-        String error=TermuxBridge.launch(this,command);
+        if(command.isStart() || command==TermuxCommand.STOP) {
+            if(!resumed) { resumePickerCommand=command; return; }
+            queryTargets(command); return;
+        }
+        launchBridge(command,null);
+    }
+    private void launchBridge(TermuxCommand command, java.util.List<String> ids) {
+        String error=ids==null ? TermuxBridge.launch(this,command) : TermuxBridge.launch(this,command,ids);
         if(error!=null) Toast.makeText(this,Language.tr(error.equals("busy")?"启动请求已发送，请稍候":error.equals("permission_required")?"请授予 Termux 命令权限":error.equals("missing_termux")?"请先安装 Termux":"无法调用 Termux，请检查启动设置"),Toast.LENGTH_LONG).show();
         updateStatus();
+    }
+    private String pickerText(TargetPickerText.Key key) { return TargetPickerText.get(Language.code(),key); }
+    private android.app.AlertDialog.Builder pickerBuilder() {
+        return new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert));
+    }
+    private void requestDirectoryView() {
+        if(getPackageManager().getLaunchIntentForPackage("com.termux")==null) {
+            Toast.makeText(this,Language.tr("请先安装 Termux"),Toast.LENGTH_LONG).show(); return;
+        }
+        if(checkSelfPermission(TermuxBridge.PERMISSION)!=PackageManager.PERMISSION_GRANTED) {
+            pickerBuilder().setTitle(Language.tr("允许调用 Termux"))
+                .setMessage(pickerText(TargetPickerText.Key.DIRECTORY_PERMISSION))
+                .setPositiveButton(Language.tr("继续授权"),(d,w)->{
+                    pendingDirectoryPermission=true;
+                    requestPermissions(new String[]{TermuxBridge.PERMISSION},DIRECTORY_PERMISSION_REQUEST);
+                }).setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
+            return;
+        }
+        if(!resumed) { resumeDirectoryView=true; return; }
+        queryDirectory((devices,error)->{
+            if(error!=null) { showDirectoryFailure(error,()->requestDirectoryView()); return; }
+            ArrayList<TargetDirectory.Device> paired=new ArrayList<>();
+            if(devices!=null) for(TargetDirectory.Device device:devices)
+                if(device!=null && device.id!=null && !device.id.isEmpty() && (device.usb || device.wifi)) paired.add(device);
+            String[] labels=new String[paired.size()]; fillTargetLabels(paired,labels);
+            android.app.AlertDialog.Builder builder=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.PAIRED))
+                .setPositiveButton(pickerText(TargetPickerText.Key.ADD_DEVICE),(d,w)->openSetup())
+                .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null);
+            if(labels.length==0) builder.setMessage(pickerText(TargetPickerText.Key.NO_PAIRED));
+            else builder.setMessage(android.text.TextUtils.join("\n\n",labels));
+            pickerDialog=builder.show();
+        });
+    }
+    private void showDirectoryFailure(String error,Runnable retry) {
+        android.app.AlertDialog.Builder builder=pickerBuilder().setMessage(pickerText(TargetPickerText.Key.ERROR))
+            .setPositiveButton(pickerText(TargetPickerText.Key.RETRY),(d,w)->retry.run())
+            .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null);
+        if("directory_unavailable".equals(error)) builder.setNeutralButton(pickerText(TargetPickerText.Key.UPDATE),(d,w)->openSetup());
+        pickerDialog=builder.show();
+    }
+    private void queryTargets(TermuxCommand command) {
+        queryDirectory((devices,error)->{
+            if(error!=null) { showTargetFailure(command,error); return; }
+            ArrayList<TargetDirectory.Device> choices=new ArrayList<>();
+            ArrayList<TargetDirectory.Device> active=new ArrayList<>();
+            ArrayList<TargetDirectory.Device> stoppable=new ArrayList<>();
+            if(devices!=null) for(TargetDirectory.Device device:devices) {
+                if(device==null || device.id==null || device.id.isEmpty()) continue;
+                if(TargetPickerPolicy.active(device.state)) active.add(device);
+                if(TargetPickerPolicy.stoppable(device.state)) stoppable.add(device);
+                if(command!=TermuxCommand.STOP && TargetPickerPolicy.supports(command.transport().toUpperCase(Locale.ROOT),device.usb,device.wifi)) choices.add(device);
+            }
+            if(command==TermuxCommand.STOP) { showStopTargets(stoppable); return; }
+            JSONObject snapshot=BridgeStatusReceiver.snapshot(this);
+            String phase=snapshot.optString("phase");
+            boolean legacyActive=snapshot.optBoolean("fresh") && (phase.equals("connecting") || phase.equals("connected") || phase.equals("reconnecting") || phase.equals("stopping"));
+            if(!active.isEmpty() || legacyActive) { showActiveTargets(active,stoppable,legacyActive?phase:null); return; }
+            if(choices.isEmpty()) {
+                pickerDialog=pickerBuilder().setMessage(pickerText(TargetPickerText.Key.EMPTY))
+                    .setPositiveButton(pickerText(TargetPickerText.Key.SETUP),(d,w)->openSetup())
+                    .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
+                return;
+            }
+            if(choices.size()==1) { launchSelected(command,choices); return; }
+            showStartTargets(command,choices);
+        });
+    }
+    private void queryDirectory(TargetDirectory.Callback callback) {
+        final int generation=++pickerGeneration;
+        if(pickerDialog!=null) { pickerDialog.dismiss(); pickerDialog=null; }
+        pickerDialog=pickerBuilder().setMessage(pickerText(TargetPickerText.Key.WAIT))
+            .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),(d,w)->pickerGeneration++)
+            .setOnCancelListener(d->pickerGeneration++).show();
+        TargetDirectory.query(this,(devices,error)->handler.post(()->{
+            if(!resumed || isFinishing() || isDestroyed() || generation!=pickerGeneration) return;
+            if(pickerDialog!=null) { pickerDialog.dismiss(); pickerDialog=null; }
+            callback.result(devices,error);
+        }));
+    }
+    private void showTargetFailure(TermuxCommand command,String error) {
+        android.app.AlertDialog.Builder builder=pickerBuilder().setMessage(pickerText(TargetPickerText.Key.ERROR))
+            .setPositiveButton(pickerText(TargetPickerText.Key.RETRY),(d,w)->queryTargets(command))
+            .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null);
+        if(command==TermuxCommand.STOP && "directory_unavailable".equals(error)) {
+            pickerDialog=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.ERROR))
+                .setItems(new String[]{pickerText(TargetPickerText.Key.RETRY),pickerText(TargetPickerText.Key.UPDATE),pickerText(TargetPickerText.Key.STOP_ALL)},(d,index)->{
+                    if(index==0) queryTargets(command); else if(index==1) openSetup(); else launchBridge(TermuxCommand.STOP,null);
+                }).setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
+            return;
+        }
+        if(command==TermuxCommand.STOP) builder.setNeutralButton(pickerText(TargetPickerText.Key.STOP_ALL),(d,w)->launchBridge(TermuxCommand.STOP,null));
+        else if("directory_unavailable".equals(error)) builder.setNeutralButton(pickerText(TargetPickerText.Key.UPDATE),(d,w)->openSetup());
+        pickerDialog=builder.show();
+    }
+    private String targetLabel(TargetDirectory.Device device) {
+        String state=targetState(device.state);
+        return TargetPickerPolicy.deviceLabel(device.name,device.id,device.usb,device.wifi)+(state.isEmpty()?"":"  ·  "+state);
+    }
+    private String targetState(String state) {
+        if(state==null) return "";
+        TargetPickerText.Key key;
+        switch(state) {
+            case "idle": key=TargetPickerText.Key.IDLE; break;
+            case "connecting": key=TargetPickerText.Key.CONNECTING; break;
+            case "connected": key=TargetPickerText.Key.CONNECTED; break;
+            case "stopping": key=TargetPickerText.Key.STOPPING; break;
+            case "stopped": key=TargetPickerText.Key.STOPPED; break;
+            case "error": key=TargetPickerText.Key.ERROR_STATE; break;
+            case "clear_pending": key=TargetPickerText.Key.CLEAR_PENDING; break;
+            default: return "";
+        }
+        return pickerText(key);
+    }
+    private void fillTargetLabels(ArrayList<TargetDirectory.Device> choices,String[] labels) {
+        for(int i=0;i<labels.length;i++) {
+            TargetDirectory.Device device=choices.get(i);
+            labels[i]=targetLabel(device);
+            for(int j=0;j<choices.size();j++) if(i!=j && TargetPickerPolicy.shortId(device.id).equals(TargetPickerPolicy.shortId(choices.get(j).id))) {
+                labels[i]+="  ·  "+device.id; break;
+            }
+        }
+    }
+    private void showActiveTargets(ArrayList<TargetDirectory.Device> active,ArrayList<TargetDirectory.Device> stoppable,String legacyPhase) {
+        String[] labels=new String[active.size()]; fillTargetLabels(active,labels);
+        StringBuilder message=new StringBuilder();
+        for(String label:labels) message.append(label).append("\n");
+        if(labels.length==0 && legacyPhase!=null) {
+            String state=targetState(legacyPhase.equals("reconnecting")?"connecting":legacyPhase);
+            if(!state.isEmpty()) message.append(state).append("\n");
+        }
+        if(message.length()>0) message.append("\n");
+        message.append(pickerText(TargetPickerText.Key.ACTIVE_HINT));
+        pickerDialog=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.ACTIVE_TITLE))
+            .setMessage(message.toString())
+            .setPositiveButton(pickerText(TargetPickerText.Key.MANAGE),(d,w)->showStopTargets(stoppable))
+            .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
+    }
+    private void showStopTargets(ArrayList<TargetDirectory.Device> choices) {
+        String[] labels=new String[choices.size()];
+        fillTargetLabels(choices,labels);
+        android.app.AlertDialog.Builder builder=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.STOP_TITLE))
+            .setNeutralButton(pickerText(TargetPickerText.Key.STOP_ALL),(d,w)->launchBridge(TermuxCommand.STOP,null))
+            .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null);
+        if(labels.length>1) builder.setItems(labels,(d,index)->launchBridge(TermuxCommand.STOP,java.util.Collections.singletonList(choices.get(index).id)));
+        else if(labels.length==1) builder.setMessage(labels[0]).setPositiveButton(pickerText(TargetPickerText.Key.STOP_ONE),(d,w)->launchBridge(TermuxCommand.STOP,java.util.Collections.singletonList(choices.get(0).id)));
+        else builder.setMessage(pickerText(TargetPickerText.Key.NO_ACTIVE));
+        pickerDialog=builder.show();
+    }
+    private void showStartTargets(TermuxCommand command,ArrayList<TargetDirectory.Device> choices) {
+        String[] labels=new String[choices.size()];
+        fillTargetLabels(choices,labels);
+        if("usb".equals(command.transport())) {
+            pickerDialog=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.USB_HINT))
+                .setItems(labels,(d,index)->launchSelected(command,java.util.Collections.singletonList(choices.get(index))))
+                .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
+            return;
+        }
+        boolean[] selected=new boolean[choices.size()];
+        pickerDialog=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.SELECT)+"\n"+pickerText(TargetPickerText.Key.MULTI_HINT))
+            .setMultiChoiceItems(labels,selected,(d,index,checked)->selected[index]=checked)
+            .setPositiveButton(pickerText(command.isTest()?TargetPickerText.Key.TEST_NEXT:TargetPickerText.Key.CONNECT),null)
+            .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).create();
+        pickerDialog.setOnShowListener(d->pickerDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            ArrayList<TargetDirectory.Device> picked=new ArrayList<>();
+            for(int i=0;i<selected.length;i++) if(selected[i]) picked.add(choices.get(i));
+            TargetPickerText.Key problem=null;
+            if(picked.isEmpty()) problem=TargetPickerText.Key.NONE;
+            else if(picked.size()>8) problem=TargetPickerText.Key.TOO_MANY;
+            else if(picked.size()>1) for(TargetDirectory.Device device:picked) if(!device.wifi) { problem=TargetPickerText.Key.NEED_WIFI; break; }
+            if(problem!=null) { Toast.makeText(this,pickerText(problem),Toast.LENGTH_LONG).show(); return; }
+            pickerDialog.dismiss(); launchSelected(command,picked);
+        }));
+        pickerDialog.show();
+    }
+    private void launchSelected(TermuxCommand command,java.util.List<TargetDirectory.Device> choices) {
+        TargetDirectory.Device first=choices.get(0);
+        String mode=TargetPickerPolicy.transport(command.transport().toUpperCase(Locale.ROOT),first.usb,first.wifi,choices.size());
+        TermuxCommand actual=TermuxCommand.valueOf(TargetPickerPolicy.commandName(command.isTest(),mode));
+        ArrayList<String> ids=new ArrayList<>();
+        for(TargetDirectory.Device device:choices) ids.add(device.id);
+        if(!command.isTest()) { launchBridge(actual,ids); return; }
+        ArrayList<TargetDirectory.Device> selected=new ArrayList<>(choices);
+        String[] labels=new String[selected.size()]; fillTargetLabels(selected,labels);
+        String details=android.text.TextUtils.join("\n",labels)+"\n\n"+pickerText(TargetPickerText.Key.TEST_DETAILS);
+        pickerDialog=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.LINK_TEST))
+            .setMessage(details).setPositiveButton(pickerText(TargetPickerText.Key.TEST_START),(d,w)->launchBridge(actual,ids))
+            .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
     }
     private boolean fineGranted() { return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED; }
     private void requestPermissionsIfNeeded() {
@@ -284,6 +486,13 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if(requestCode==DIRECTORY_PERMISSION_REQUEST) {
+            boolean pending=pendingDirectoryPermission; pendingDirectoryPermission=false;
+            if(pending && checkSelfPermission(TermuxBridge.PERMISSION)==PackageManager.PERMISSION_GRANTED) requestDirectoryView();
+            else if(checkSelfPermission(TermuxBridge.PERMISSION)!=PackageManager.PERMISSION_GRANTED)
+                Toast.makeText(this,Language.tr("未获得权限；可在系统应用权限中允许 Termux 命令"),Toast.LENGTH_LONG).show();
+            return;
+        }
         if(requestCode==TERMUX_PERMISSION_REQUEST) {
             TermuxCommand command=pendingTermuxCommand;pendingTermuxCommand=null;
             if(command!=null && checkSelfPermission(TermuxBridge.PERMISSION)==PackageManager.PERMISSION_GRANTED)
@@ -446,6 +655,20 @@ public final class MainActivity extends Activity {
         try {panel.update(service==null?null:service.snapshot(),fineGranted(),enabled,bridge);}
         catch(Exception error){panel.update(null,fineGranted(),enabled,bridge);panel.fault(Language.tr("定位状态读取失败，请停止后重新启动"));}
     }
-    @Override protected void onResume() { super.onResume(); handler.post(refresh); }
-    @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
+    @Override protected void onResume() {
+        super.onResume(); resumed=true; handler.post(refresh);
+        if(resumeDirectoryView) {
+            resumeDirectoryView=false;
+            handler.post(()->{ if(resumed) requestDirectoryView(); });
+        }
+        if(resumePickerCommand!=null) {
+            TermuxCommand command=resumePickerCommand; resumePickerCommand=null;
+            handler.post(()->{ if(resumed) requestBridgeCommand(command); });
+        }
+    }
+    @Override protected void onPause() {
+        resumed=false; pickerGeneration++;
+        if(pickerDialog!=null) { pickerDialog.dismiss(); pickerDialog=null; }
+        handler.removeCallbacks(refresh); super.onPause();
+    }
 }

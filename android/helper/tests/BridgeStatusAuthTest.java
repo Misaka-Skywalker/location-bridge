@@ -14,6 +14,22 @@ public final class BridgeStatusAuthTest {
   check(BridgeStatusAuth.verify(key,payload,sig),"correct HMAC");
   check(!BridgeStatusAuth.verify("100102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",payload,sig),"wrong key");
   Map<String,Object> m=report(); check(BridgeStatusAuth.validReport(m),"valid schema");
+  m.put("target_count",3);
+  check(!BridgeStatusAuth.validReport(m),"group needs both counts");
+  m.put("connected_count",2);
+  check(BridgeStatusAuth.validReport(m),"partial group connection");
+  m.put("connected_count",4);
+  check(!BridgeStatusAuth.validReport(m),"online count exceeds selection");
+  m.remove("target_count"); m.remove("connected_count");
+  Map<String,Object> test=new HashMap<>();
+  test.put("result","partial"); test.put("total",2); test.put("confirmed",1);
+  Map<String,Object> completed=report(); completed.put("phase","stopped"); completed.put("connected",false);
+  completed.put("mode","test"); completed.put("link_test",test);
+  check(BridgeStatusAuth.validReport(completed),"valid partial result");
+  test.put("result","passed"); check(!BridgeStatusAuth.validReport(completed),"pass requires all selected");
+  test.put("confirmed",2); check(BridgeStatusAuth.validReport(completed),"all selected confirmed");
+  completed.put("mode","fusion"); check(!BridgeStatusAuth.validReport(completed),"live session cannot report test success");
+  check(LinkTestText.result("zh","passed",2,2).equals("链路测试通过 · 2/2"),"home test result");
   for(String issue:new String[]{"usb_role","usb_permission","usb_role_failed","usb_busy"}) {
    m.put("issue",issue); check(BridgeStatusAuth.validReport(m),"USB role status accepted");
   }

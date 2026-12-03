@@ -22,7 +22,17 @@ public final class BridgeStatusReceiver extends BroadcastReceiver {
     private static Map<String,Object> fields(JSONObject json) throws Exception {
         Map<String,Object> out=new HashMap<>();
         Iterator<String> keys=json.keys();
-        while(keys.hasNext()) { String key=keys.next(); Object value=json.get(key); out.put(key,value==JSONObject.NULL?null:value); }
+        while(keys.hasNext()) {
+            String key=keys.next(); Object value=json.get(key);
+            if ("link_test".equals(key) && value instanceof JSONObject) {
+                JSONObject result=(JSONObject)value;
+                if(result.length()!=3) throw new IllegalArgumentException();
+                Map<String,Object> summary=new HashMap<>();
+                for(String field:new String[]{"result","confirmed","total"}) summary.put(field,result.get(field));
+                value=summary;
+            }
+            out.put(key,value==JSONObject.NULL?null:value);
+        }
         return out;
     }
     private static JSONObject decode(String encoded) throws Exception {

@@ -20,8 +20,15 @@ import sys
 import time
 import uuid
 
+import bridge_group
+from bridge_group import atomic_json, read_json
+from bridge_targets import canonical_udid, catalog
+
 TASK = Path(os.environ.get('LOCATION_BRIDGE_DIR', str(Path.home() / 'location-bridge')))
 APP = TASK / 'service'
+NEMO_CONNECT_TIMEOUT = 60
+
+
 def target_udid(explicit=None, config_path=None):
     """Select exactly one explicitly configured device for either transport."""
     if explicit is None:
@@ -34,9 +41,19 @@ def target_udid(explicit=None, config_path=None):
         if not isinstance(config, dict):
             raise ValueError('bridge-config.json 必须是 JSON 对象。')
         explicit = config.get('udid')
-    if not isinstance(explicit, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,128}', explicit):
+    if not bridge_group.valid_udid(explicit):
         raise ValueError('无效的设备 UDID。')
     return explicit
+
+
+def selected_udids(values):
+    if not 0 < len(values) <= bridge_group.MAX_TARGETS:
+        raise ValueError(f'最多可选择 {bridge_group.MAX_TARGETS} 台目标设备。')
+    selected = [target_udid(value) for value in values]
+    selected = [canonical_udid(udid) or udid for udid in selected]
+    if len(set(selected)) != len(selected):
+        raise ValueError('目标设备重复。')
+    return selected
 
 
 def elapsed_time():
@@ -121,22 +138,16 @@ def track_point(index, duration):
     return 30.5700 + .0150 * math.sin(theta), 104.0800 - .0200 * math.cos(theta)
 
 
-def atomic_json(path, value):
-    temp = path.with_name('.' + path.name + '.' + uuid.uuid4().hex)
-    try:
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, 'w') as handle:
-            json.dump(value, handle, ensure_ascii=False)
-            handle.flush()
-        os.replace(temp, path)
-    finally:
-        with contextlib.suppress(FileNotFoundError): temp.unlink()
-
-
-def read_json(path):
-    try:
-        with path.open() as f: return json.load(f)
-    except (OSError, ValueError): return None
+def nemo_point(index, duration):
+    # NOAA Point Nemo, with bearings increasing clockwise from true north.
+    lat, lon = map(math.radians, (-(48 + 52.6 / 60), -(123 + 23.6 / 60)))
+    distance = 1852 / 6371008.8
+    bearing = 2 * math.pi * (index % duration) / duration
+    destination_lat = math.asin(math.sin(lat) * math.cos(distance) +
+                                math.cos(lat) * math.sin(distance) * math.cos(bearing))
+    destination_lon = lon + math.atan2(math.sin(bearing) * math.sin(distance) * math.cos(lat),
+                                      math.cos(distance) - math.sin(lat) * math.sin(destination_lat))
+    return math.degrees(destination_lat), math.degrees(destination_lon)
 
 
 def normalize_final_worker_state(run_id, value):
@@ -158,11 +169,71 @@ def lock_file():
     return (APP / 'service.lock').open('a+')
 
 
+@contextlib.contextmanager
+def selection_lock():
+    # Serialize publishing a new run with selecting which run to stop.
+    APP.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (APP / 'selection.lock').open('a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def running():
     with lock_file() as lock:
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError: return True
         return False
+
+
+def target_states():
+    """Read the latest run's target states without broadcasting or discovering devices."""
+    with selection_lock():
+        info = current()
+        if info is None:
+            return {}
+        alive = running()
+    session = Path(info['session_dir'])
+    run_id = info['run_id']
+    stopping = bridge_group.stop_requested(session, run_id)
+    now = elapsed_time()
+    return {udid: bridge_group.target_state(directory, run_id, alive, stopping, now)
+            for udid, directory in bridge_group.target_sessions(info).items()}
+
+
+def nemo_result(info, duration, completed, cancelled, final):
+    directories = list(bridge_group.target_sessions(info).values())
+    run_id = info['run_id']
+    confirmed = 0
+    if completed:
+        for directory in directories:
+            state = bridge_group.run_record(directory / 'worker.state.json', run_id)
+            marker = final if len(directories) == 1 else bridge_group.run_record(
+                directory / 'final.status.json', run_id)
+            if (marker.get('phase') == 'stopped' and marker.get('clear_pending') is False
+                    and state.get('state') == 'stopped' and state.get('clear_pending') is False
+                    and state.get('last_sequence') == duration + 1 and state.get('test_ack_count') == duration + 1):
+                confirmed += 1
+    if cancelled:
+        result = 'cancelled'
+    elif directories and confirmed == len(directories):
+        result = 'passed'
+    elif confirmed:
+        result = 'partial'
+    else:
+        result = 'failed'
+    return {'result': result, 'confirmed': confirmed, 'total': len(directories)}
+
+
+def stored_link_test(info, marker):
+    test = marker.get('link_test')
+    if info.get('route') != 'nemo' or not isinstance(test, dict):
+        return None
+    result, confirmed, total = test.get('result'), test.get('confirmed'), test.get('total')
+    if (result not in ('passed', 'partial', 'failed', 'cancelled') or type(confirmed) is not int
+            or type(total) is not int or not 0 <= confirmed <= total
+            or not 1 <= total <= bridge_group.MAX_TARGETS):
+        return None
+    return {'result': result, 'confirmed': confirmed, 'total': total}
 
 
 def usb_log_position(path):
@@ -206,6 +277,11 @@ def usb_log_busy(text):
 
 def usb_exited_with_error(returncode):
     return returncode is not None and returncode != 0
+
+
+def worker_launcher(bind, env):
+    return ['proot-distro','login','--isolated','--bind',f'{TASK}:/mnt/lb',*bind,'lb-python','--','env',*env,
+            '/opt/location-bridge/bin/python','/mnt/lb/bridge_worker.py']
 
 
 def describe_worker(state, fix, now, collector=None):
@@ -290,7 +366,7 @@ def status():
         print(brief(view))
     else:
         alive=running(); session=Path(info['session_dir'])
-        state=read_json(session/'worker.state.json') or {}
+        state=bridge_group.combined_worker(info, now)
         fix=read_json(session/'fix.json')
         marker=read_json(session/'final.status.json') if not alive else None
         valid_marker=(isinstance(marker,dict) and marker.get('run_id')==info['run_id']
@@ -298,32 +374,68 @@ def status():
                       and marker.get('issue') in ('none','worker_error','clear_unconfirmed','bridge_error','usb_missing','usb_role_failed','usb_permission','usb_busy')
                       and type(marker.get('clear_pending')) is bool
                       and (marker['phase'] != 'stopped' or (marker['clear_pending'] is False and marker['issue']=='none')))
-        if alive: phase,issue='connecting','none'
+        if alive:
+            phase = 'stopping' if bridge_group.stop_requested(session, info['run_id']) else 'connecting'
+            issue = 'none'
         elif valid_marker: phase,issue=marker['phase'],marker['issue']
         else: phase,issue='unknown','clear_unconfirmed'; state={}; fix=None
         view=make_status(info,state,fix,phase=phase,issue=issue,now=now,utc_ms=int(time.time()*1000))
-        if valid_marker: view['clear_pending']=marker['clear_pending']
+        if valid_marker:
+            view['clear_pending'] = marker['clear_pending']
+            link_test = stored_link_test(info, marker)
+            if link_test is not None:
+                view['link_test'] = link_test
         mode={'gps':'真实 GPS','hybrid':'混合定位','fusion':'系统融合定位','test':'模拟轨迹'}.get(info['mode'],'未知')
         bridge='运行中' if alive else '已停止' if valid_marker and phase=='stopped' else '异常' if valid_marker else '状态未知'
         print(f"桥接：{bridge}；模式：{mode}；连接：{info['transport'].upper()}")
         print(brief(view))
-        print(f"清除：{ '待确认' if view['clear_pending'] is True else '无待清除' if view['clear_pending'] is False else '未知' }；日志：{session / 'worker.log'}")
+        log = session if len(bridge_group.target_sessions(info)) > 1 else session / 'worker.log'
+        print(f"清除：{ '待确认' if view['clear_pending'] is True else '无待清除' if view['clear_pending'] is False else '未知' }；日志：{log}")
     try: key=fusion_key(read_json(TASK/'source-config.json'))
     except ValueError: return
     asyncio.run(publish_status(view,key))
 
 
-def stop():
-    info = current()
-    if not info or not running():
-        print('服务未运行；如上次异常退出，请检查清除状态。')
-        return
-    atomic_json(Path(info['session_dir']) / 'stop.json', {'run_id':info['run_id']})
-    for _ in range(350):
-        if not running() or (current() or {}).get('run_id') != info['run_id']:
-            print('停止请求已完成。'); status(); return
+def stop(udids=None):
+    with selection_lock():
+        info = current()
+        alive = running()
+        if not info:
+            print('服务未运行；如上次异常退出，请检查清除状态。')
+            return 1 if udids else 0
+        session = Path(info['session_dir'])
+        run_id = info['run_id']
+        sessions = bridge_group.target_sessions(info)
+        if udids and any(udid not in sessions for udid in udids):
+            print('指定的目标设备不属于当前桥接。', file=sys.stderr)
+            return 1
+        selected = [sessions[udid] for udid in udids] if udids else [session]
+        if alive:
+            for directory in selected:
+                if not bridge_group.run_record(directory / 'final.status.json', run_id):
+                    bridge_group.request_stop(directory, run_id)
+        wait_for_run = (not udids or len(sessions) <= 1) or all(
+            bridge_group.stop_requested(directory, run_id)
+            or bridge_group.run_record(directory / 'final.status.json', run_id)
+            for directory in sessions.values())
+    # A last-target stop also waits for collector and wake-lock cleanup.
+    for _ in range(500):
+        same_run = (current() or {}).get('run_id') == run_id
+        alive = same_run and running()
+        markers = [bridge_group.run_record(directory / 'final.status.json', run_id)
+                   for directory in selected]
+        if not alive or (all(markers) and not wait_for_run):
+            if any(marker.get('phase') != 'stopped' or marker.get('clear_pending') is not False
+                   for marker in markers):
+                print('停止后无法确认已成功清除目标设备的模拟位置。', file=sys.stderr)
+                return 1
+            print('停止请求已完成。')
+            if wait_for_run and same_run:
+                status()
+            return 0
         time.sleep(.1)
-    print('停止仍在清理，请稍后查看状态；未向未知进程发送信号。')
+    print('停止仍在清理，请稍后查看状态。', file=sys.stderr)
+    return 1
 
 
 def prepare_socket(path):
@@ -401,9 +513,10 @@ async def collect_locations(session, run_id, done, providers):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def generate_track(session, run_id, duration, done):
+async def generate_track(session, run_id, duration, done, info=None):
     while not done.is_set():
-        state = read_json(session / 'worker.state.json') or {}
+        state = bridge_group.combined_worker(info, elapsed_time()) if info else (
+            read_json(session / 'worker.state.json') or {})
         if state.get('run_id') == run_id and state.get('connected'): break
         try: await asyncio.wait_for(done.wait(), .25)
         except asyncio.TimeoutError: pass
@@ -420,6 +533,50 @@ async def generate_track(session, run_id, duration, done):
             seq += 1
             atomic_json(session / 'fix.json', {'run_id':run_id, 'sequence':seq, 'source':'test', 'latitude':lat, 'longitude':lon, 'accuracy_m':0, 'received_monotonic':now, 'age_at_receive_ms':0})
             last = tick
+        try: await asyncio.wait_for(done.wait(), .1)
+        except asyncio.TimeoutError: pass
+
+
+async def generate_nemo_track(info, duration, done):
+    session = Path(info['session_dir'])
+    run_id = info['run_id']
+    directories = bridge_group.target_sessions(info).values()
+    def running_track():
+        return not done.is_set() and not bridge_group.stop_requested(session, run_id)
+
+    deadline = elapsed_time() + NEMO_CONNECT_TIMEOUT
+    while running_track():
+        now = elapsed_time()
+        active = [bridge_group.run_record(path / 'worker.state.json', run_id) for path in directories
+                  if not bridge_group.stop_requested(path, run_id)]
+        ready = sum(state.get('connected') is True and state.get('clear_pending') is False
+                    and bridge_group.fresh(state, now) for state in active)
+        if ready and ready == len(active):
+            break
+        if now >= deadline:
+            if ready:
+                break
+            bridge_group.request_stop(session, run_id)
+            return 'connect_timeout'
+        try: await asyncio.wait_for(done.wait(), .1)
+        except asyncio.TimeoutError: pass
+
+    start = elapsed_time()
+    last_index = None
+    while running_track():
+        now = elapsed_time()
+        elapsed = now - start
+        if track_done(elapsed, duration):
+            bridge_group.request_stop(session, run_id)
+            return 'complete'
+        index = track_index(elapsed, duration)
+        if index != last_index:
+            latitude, longitude = nemo_point(index, duration)
+            atomic_json(session / 'fix.json', {
+                'run_id': run_id, 'sequence': index + 1, 'source': 'test', 'route': 'nemo',
+                'latitude': latitude, 'longitude': longitude, 'accuracy_m': 0,
+                'received_monotonic': now, 'age_at_receive_ms': 0})
+            last_index = index
         try: await asyncio.wait_for(done.wait(), .1)
         except asyncio.TimeoutError: pass
 
@@ -525,9 +682,13 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
 
 async def supervise(args, info):
     session = Path(info['session_dir']); run_id = info['run_id']; done = asyncio.Event()
+    multiple = len(bridge_group.target_sessions(info)) > 1
+    nemo = args.mode == 'test' and getattr(args, 'route', None) == 'nemo'
+    route_outcome = link_test = None
     transport = args.transport
-    if transport == 'auto': info['transport'] = 'none'
-    worker = usb = collector = None
+    auto_transport = transport == 'auto'
+    if auto_transport: info['transport'] = 'none'
+    worker = usb = collector = group = None
     helper_key = None
     helper_deadline = None
     helper_activated = False
@@ -540,12 +701,15 @@ async def supervise(args, info):
     try: status_key = fusion_key(read_json(TASK / 'source-config.json'))
     except ValueError: pass
     def status_view():
-        state = read_json(session / 'worker.state.json') or {}
+        now = elapsed_time()
+        state = bridge_group.combined_worker(info, now)
         fix = read_json(session / 'fix.json')
         view=make_status(info,state,fix,phase=status_phase,issue=status_issue,
-                         now=elapsed_time(),utc_ms=int(time.time()*1000))
+                         now=now,utc_ms=int(time.time()*1000))
         if status_phase in ('stopped','error') and final_pending is not None:
             view['clear_pending']=final_pending
+        if link_test is not None:
+            view['link_test'] = link_test
         return view
     async def send_status():
         if status_key is None: return
@@ -563,8 +727,44 @@ async def supervise(args, info):
         atomic_json(session / 'supervisor.state.json', {'run_id':run_id, 'message':message, 'updated_monotonic':elapsed_time()})
         print(message, flush=True)
     loop = asyncio.get_running_loop()
-    def request_stop(): atomic_json(session / 'stop.json', {'run_id':run_id})
-    def stopped(): return (read_json(session / 'stop.json') or {}).get('run_id') == run_id
+    def request_stop(): bridge_group.request_stop(session, run_id)
+    def stopped():
+        if bridge_group.stop_requested(session, run_id):
+            return True
+        return multiple and all(bridge_group.stop_requested(path, run_id)
+            or bridge_group.run_record(path / 'final.status.json', run_id)
+            for path in bridge_group.target_sessions(info).values())
+
+    async def finish_collection():
+        nonlocal collector, route_outcome
+        if collector is None:
+            return
+        if nemo and collector.done() and not collector.cancelled() and collector.exception() is None:
+            route_outcome = collector.result()
+        collector.cancel()
+        await asyncio.gather(collector, return_exceptions=True)
+        collector = None
+
+    async def close_usb():
+        nonlocal usb
+        # The callback may create its pidfile just as a stop arrives. It is safe to
+        # use only this run's pidfile: stale files were removed before launch.
+        if usb is None:
+            return
+        if usb.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                usb.terminate()
+            try: await asyncio.wait_for(usb.wait(), 5)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError): usb.kill()
+                await usb.wait()
+        if pidfile.exists():
+            try:
+                code, _, _ = await bounded('usbmuxd', '-X', '-P', str(pidfile), timeout=5)
+                if code: set_state('USB 服务停止失败，请检查。')
+            except (OSError, asyncio.TimeoutError): set_state('USB 服务停止失败，请检查。')
+        usb = None
+
     for sig in (signal.SIGTERM, signal.SIGINT): loop.add_signal_handler(sig, request_stop)
     try:
         if args.mode == 'fusion':
@@ -572,9 +772,10 @@ async def supervise(args, info):
         set_state('正在连接目标设备。')
         try: await bounded('termux-wake-lock', timeout=5)
         except (OSError, asyncio.TimeoutError): set_state('无法取得唤醒锁，后台运行可能中断。')
+        if stopped(): raise InterruptedError('已停止')
         bind = []; env = []
         devices = None
-        if transport == 'auto':
+        if auto_transport:
             devices = []
             if status_key:
                 import bridge_usb
@@ -637,7 +838,7 @@ async def supervise(args, info):
             usb_log_start = usb_log_position(usb_log)
             usb = await asyncio.create_subprocess_exec('termux-usb', '-r', '-E', '-e', str(TASK / 'bridge-usb-daemon.sh'), devices[0], stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
             for _ in range(600):
-                if (read_json(session / 'stop.json') or {}).get('run_id') == run_id: raise InterruptedError('已停止')
+                if stopped(): raise InterruptedError('已停止')
                 if sock.is_socket():
                     break
                 if usb_exited_with_error(usb.returncode): raise RuntimeError('USB 授权或服务启动失败；如设备忙请关闭文件或照片传输。')
@@ -655,6 +856,19 @@ async def supervise(args, info):
             status_issue = 'none'; status_wakeup.set()
             bind = ['--bind', f'{sock}:/mnt/usbmuxd']
             env = ['USBMUXD_SOCKET_ADDRESS=/mnt/usbmuxd']
+            if auto_transport:
+                try:
+                    code, _, _ = await bounded(*worker_launcher(bind, env),
+                                               '--probe-usb', '--identifier', args.udid, timeout=8)
+                except (OSError, asyncio.TimeoutError):
+                    code = 1
+                if stopped(): raise InterruptedError('已停止')
+                if code:
+                    await close_usb()
+                    transport, bind, env = 'wifi', [], []
+                    info['transport'] = transport
+                    atomic_json(APP / 'current.json', info)
+                    set_state('USB 未识别出所选设备；正在通过 Wi-Fi 连接所选设备。')
         if args.mode == 'fusion':
             import bridge_fusion
             helper_deadline = helper_start_deadline()
@@ -667,12 +881,12 @@ async def supervise(args, info):
             status_issue = 'waiting_helper'; status_wakeup.set()
             set_state('等待定位助手就绪。')
             while boottime_ms() < helper_deadline:
-                if (read_json(session / 'stop.json') or {}).get('run_id') == run_id:
+                if stopped():
                     raise InterruptedError('已停止')
                 try:
                     ready = await asyncio.to_thread(bridge_fusion.request_snapshot, helper_key)
                     if ready.get('running'):
-                        if (read_json(session / 'stop.json') or {}).get('run_id') == run_id:
+                        if stopped():
                             raise InterruptedError('已停止')
                         response = await asyncio.to_thread(bridge_fusion.request_snapshot, helper_key, 'activate')
                         if not response.get('running'): raise RuntimeError('定位助手未启动。')
@@ -683,17 +897,36 @@ async def supervise(args, info):
                 await asyncio.sleep(.2)
             else:
                 raise RuntimeError('定位助手启动超时，请检查精确位置授权与系统定位。')
-            if (read_json(session / 'stop.json') or {}).get('run_id') == run_id:
+            if stopped():
                 raise InterruptedError('已停止')
-        cmd = ['proot-distro','login','--isolated','--bind',f'{TASK}:/mnt/lb',*bind,'lb-python','--','env',*env,'/opt/location-bridge/bin/python','/mnt/lb/bridge_worker.py','--identifier',args.udid,'--transport',transport,'--session-dir',f'/mnt/lb/service/{run_id}','--run-id',run_id,'--mode',args.mode]
+        if stopped(): raise InterruptedError('已停止')
+        cmd = worker_launcher(bind, env)
+        guest_session = f'/mnt/lb/service/{run_id}'
+
+        async def start_worker(udid, directory):
+            guest_directory = guest_session + '/' + directory.name if multiple else guest_session
+            options = ['--identifier', udid, '--transport', transport, '--session-dir', guest_directory,
+                       '--run-id', run_id, '--mode', args.mode]
+            if multiple:
+                options.extend(['--fix-file', guest_session + '/fix.json'])
+            if multiple or nemo:
+                options.extend(['--supervisor-lock', guest_session + '/supervisor.lock'])
+            log_path = directory / 'worker.log'
+            fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, 'ab') as log:
+                return await asyncio.create_subprocess_exec(*cmd, *options, stdout=log, stderr=log,
+                                                            start_new_session=multiple)
+
         status_issue = 'none'; status_wakeup.set()
-        log_path = session / 'worker.log'
-        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, 'ab') as log:
-            worker = await asyncio.create_subprocess_exec(*cmd, stdout=log, stderr=log)
-        print(f'工作日志：{log_path}', flush=True)
-        if args.mode == 'test':
-            collection = generate_track(session, run_id, args.duration, done)
+        if multiple:
+            group = asyncio.create_task(bridge_group.serve_group(info, start_worker))
+        else:
+            worker = await start_worker(args.udid, session)
+        print(f'工作日志：{session if multiple else session / "worker.log"}', flush=True)
+        if nemo:
+            collection = generate_nemo_track(info, args.duration, done)
+        elif args.mode == 'test':
+            collection = generate_track(session, run_id, args.duration, done, info)
         elif args.mode == 'fusion':
             collection = collect_fusion(session, run_id, done, helper_key)
         else:
@@ -701,31 +934,28 @@ async def supervise(args, info):
         collector = asyncio.create_task(collection)
         set_state('服务已启动；正在等待连接。')
         previous = None
-        while worker.returncode is None:
+        def workers_running():
+            return not group.done() if multiple else worker.returncode is None
+
+        while workers_running():
             if collector.done():
                 # A crashed collector must not leave an unsupervised injection session.
                 failure = collector.exception()
                 if failure: raise RuntimeError('定位采集异常，正在停止桥接。')
-            if (read_json(session / 'stop.json') or {}).get('run_id') == run_id: break
-            state = read_json(session / 'worker.state.json') or {}
-            if not isinstance(state, dict) or state.get('run_id') != run_id: state = {}
-            fix = read_json(session / 'fix.json')
-            if not isinstance(fix, dict) or fix.get('run_id') != run_id: fix = None
-            collector_status = read_json(session / 'collector.status.json')
-            if not isinstance(collector_status, dict) or collector_status.get('run_id') != run_id: collector_status = None
+            if stopped(): break
             view = status_view()
-            signature = (view['phase'],view['worker_state'],view['source'],view['issue'],view['clear_pending'])
+            signature = (view['phase'], view['worker_state'], view['source'], view['issue'], view['clear_pending'],
+                         view.get('connected_count'))
             if signature != previous:
                 print(brief(view), flush=True)
                 status_wakeup.set()
                 previous = signature
             await asyncio.sleep(.2)
         status_phase = 'stopping'; status_wakeup.set()
-        if collector:
-            collector.cancel()
-            await asyncio.gather(collector, return_exceptions=True)
-            collector = None
-        if worker.returncode is not None:
+        await finish_collection()
+        if multiple:
+            set_state('正在停止并清除模拟位置。')
+        elif worker.returncode is not None:
             if worker.returncode != 0: final_phase = 'error'; status_issue = 'worker_error'
             set_state(f'工作进程退出，代码 {worker.returncode}；请检查清除状态。')
         else:
@@ -743,13 +973,28 @@ async def supervise(args, info):
         if not isinstance(exc, InterruptedError):
             final_phase = 'error'
             if status_issue not in ('usb_missing','usb_role_failed','usb_permission','usb_busy'): status_issue = 'bridge_error'
+            print(str(exc), file=sys.stderr, flush=True)
         status_phase = 'stopping'; status_wakeup.set()
         set_state(str(exc))
     finally:
         status_phase = 'stopping'; status_wakeup.set()
-        if collector:
-            collector.cancel()
-            await asyncio.gather(collector, return_exceptions=True)
+        await finish_collection()
+        test_cancelled = (nemo and route_outcome is None and stopped() and
+                          (group is None or not group.done() or group.exception() is None))
+        if multiple:
+            if group is not None:
+                request_stop()
+                results = await asyncio.gather(group, return_exceptions=True)
+                if isinstance(results[0], BaseException):
+                    final_phase, status_issue = 'error', 'bridge_error'
+            else:
+                for directory in bridge_group.target_sessions(info).values():
+                    atomic_json(directory / 'final.status.json',
+                                {'run_id': run_id, 'phase': final_phase, 'issue': status_issue,
+                                 'clear_pending': False})
+            final_pending, group_issue = bridge_group.group_final(info)
+            if group_issue != 'none' and (status_issue == 'none' or final_pending):
+                final_phase, status_issue = 'error', group_issue
         if worker and worker.returncode is None:
             # Covers unexpected supervisor errors, too; never leave an unsupervised injector.
             atomic_json(session / 'stop.json', {'run_id':run_id})
@@ -760,17 +1005,7 @@ async def supervise(args, info):
                 worker.terminate()
                 try: await asyncio.wait_for(worker.wait(), 10)
                 except asyncio.TimeoutError: worker.kill(); await worker.wait()
-        # The callback may create its pidfile just as a stop arrives. It is safe to
-        # use only this run's pidfile: stale files were removed before launch.
-        if usb and usb.returncode is None:
-            usb.terminate()
-            try: await asyncio.wait_for(usb.wait(), 5)
-            except asyncio.TimeoutError: usb.kill(); await usb.wait()
-        if usb and pidfile.exists():
-            try:
-                code, _, _ = await bounded('usbmuxd', '-X', '-P', str(pidfile), timeout=5)
-                if code: set_state('USB 服务停止失败，请检查。')
-            except (OSError, asyncio.TimeoutError): set_state('USB 服务停止失败，请检查。')
+        await close_usb()
         if helper_deadline is not None:
             # Unactivated launch expires on Android's boot clock, even if its
             # Activity or service receives the request after the bridge stops.
@@ -797,33 +1032,96 @@ async def supervise(args, info):
             broadcaster.cancel()
             await asyncio.gather(broadcaster, return_exceptions=True)
         status_phase = final_phase
-        final_pending = False if worker is None else final_state.get('clear_pending') is not False
+        if not multiple:
+            final_pending = False if worker is None else final_state.get('clear_pending') is not False
         status_issue = status_issue if status_issue in ('none','worker_error','clear_unconfirmed','bridge_error','usb_missing','usb_role_failed','usb_permission','usb_busy') else 'none'
-        atomic_json(session / 'final.status.json', {'run_id':run_id,'phase':final_phase,
-                    'issue':status_issue,'clear_pending':final_pending})
+        final = {'run_id': run_id, 'phase': final_phase, 'issue': status_issue, 'clear_pending': final_pending}
+        if nemo:
+            link_test = nemo_result(info, args.duration, route_outcome == 'complete', test_cancelled, final)
+            final['link_test'] = link_test
+            print(f"尼莫点链路测试 {link_test['result']}（{link_test['confirmed']}/{link_test['total']}）", flush=True)
+        atomic_json(session / 'final.status.json', final)
         await send_status()
         for sig in (signal.SIGTERM, signal.SIGINT): loop.remove_signal_handler(sig)
+    if final_phase == 'error':
+        if final_pending:
+            print('无法确认已清除目标设备上的模拟位置。', file=sys.stderr)
+        elif status_issue == 'worker_error':
+            print('桥接工作进程异常退出。', file=sys.stderr)
+        return 1
+    if nemo and link_test['result'] in ('failed', 'partial'):
+        print('有目标未确认完整的尼莫点轨迹或清除请求。', file=sys.stderr)
+        return 1
+    return 0
 
 
 def main():
-    parser = argparse.ArgumentParser(); sub = parser.add_subparsers(dest='command', required=True)
-    start = sub.add_parser('start'); start.add_argument('--mode', choices=['gps','hybrid','fusion','test'], required=True); start.add_argument('--transport', choices=['auto','usb','wifi'], default='usb'); start.add_argument('--duration', type=int, default=90); start.add_argument('--udid', help='目标设备 UDID；默认读取本地 bridge-config.json')
-    sub.add_parser('stop'); sub.add_parser('status'); args = parser.parse_args()
-    if args.command == 'stop': stop(); return
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest='command', required=True)
+    start = sub.add_parser('start')
+    start.add_argument('--mode', choices=['gps','hybrid','fusion','test'], required=True)
+    start.add_argument('--transport', choices=['auto','usb','wifi'], default='usb')
+    start.add_argument('--duration', type=int)
+    start.add_argument('--route', choices=['nemo'], help='为 test 模式选择尼莫点路线')
+    start.add_argument('--udid', action='append', help='目标设备 UDID；可多次指定，默认读取本地 bridge-config.json')
+    stop_command = sub.add_parser('stop')
+    stop_command.add_argument('--udid', action='append', help='只停止指定目标；省略则停止全部')
+    sub.add_parser('status')
+    args = parser.parse_args()
     if args.command == 'status': status(); return
-    if not 30 <= args.duration <= 180: parser.error('duration 必须在 30 到 180 秒之间')
-    try: args.udid = target_udid(args.udid)
-    except ValueError as exc: parser.error(str(exc))
-    with lock_file() as lock:
-        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            old = current() or {}
-            print('相同模式已运行。' if old.get('mode') == args.mode and old.get('transport') == args.transport else '服务已运行，请先停止再切换模式。')
-            return
-        run_id = 'run-' + uuid.uuid4().hex; session = APP / run_id; session.mkdir(mode=0o700)
-        info = {'run_id':run_id,'session_dir':str(session),'pid':os.getpid(),'mode':args.mode,
-                'transport':'none' if args.transport == 'auto' else args.transport}
-        atomic_json(APP / 'current.json',info)
-        asyncio.run(supervise(args, info))
+    if args.command == 'stop':
+        try:
+            ids = selected_udids(args.udid) if args.udid else None
+        except ValueError as exc:
+            stop_command.error(str(exc))
+        return stop(ids)
+    if args.route and (args.mode != 'test' or not args.udid):
+        start.error('尼莫点路线需要 test 模式和明确指定的目标设备。')
+    if args.duration is None:
+        args.duration = 60 if args.route == 'nemo' else 90
+    if not 30 <= args.duration <= 180: start.error('duration 必须在 30 到 180 秒之间')
+    try:
+        ids = selected_udids(args.udid or [target_udid()])
+        if len(ids) > 1:
+            if args.transport == 'usb':
+                raise ValueError('USB 只能连接一台目标设备；请选择自动或 Wi-Fi。')
+            wireless = {item['id'] for item in catalog(TASK) if item['wifi']}
+            if any(udid not in wireless for udid in ids):
+                raise ValueError('多设备连接要求每台所选设备已完成 Wi-Fi 配对。')
+            args.transport = 'wifi'
+    except (OSError, RuntimeError, ValueError, ImportError) as exc:
+        start.error(str(exc))
+    args.udid = ids[0]
+    with lock_file() as lock, contextlib.ExitStack() as resources:
+        with selection_lock():
+            try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                old = current() or {}
+                if (old.get('mode') == args.mode and old.get('requested_transport', old.get('transport')) == args.transport
+                        and set(old.get('udids', [])) == set(ids) and old.get('route') == args.route):
+                    print('相同模式和目标已运行。')
+                    return 0
+                message = '服务已运行，请先停止再切换模式或目标。'
+                print(message)
+                print(message, file=sys.stderr)
+                return 1
+            run_id = 'run-' + uuid.uuid4().hex
+            session = APP / run_id
+            session.mkdir(mode=0o700)
+            if len(ids) > 1 or args.route == 'nemo':
+                lease = resources.enter_context((session / 'supervisor.lock').open('a+'))
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            info = {'run_id': run_id, 'session_dir': str(session), 'pid': os.getpid(), 'mode': args.mode,
+                    'transport': 'none' if args.transport == 'auto' else args.transport,
+                    'requested_transport': args.transport, 'udids': ids}
+            if args.route:
+                info['route'] = args.route
+            for directory in bridge_group.target_sessions(info).values():
+                if directory != session:
+                    directory.mkdir(mode=0o700)
+            atomic_json(APP / 'current.json', info)
+        return asyncio.run(supervise(args, info))
 
-if __name__ == '__main__': main()
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -14,6 +14,16 @@ spec.loader.exec_module(worker)
 
 
 class FixValidationTests(unittest.TestCase):
+    def test_worker_lease_ends_with_its_supervisor(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as directory:
+            lease = Path(directory) / 'supervisor.lock'
+            self.assertFalse(worker.supervisor_active(lease))
+            with lease.open('w') as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                self.assertTrue(worker.supervisor_active(lease))
+            self.assertFalse(worker.supervisor_active(lease))
+
     def test_fusion_mode_accepts_fused_but_old_modes_do_not(self):
         data = {'run_id':'r','sequence':1,'source':'fused','latitude':30.,'longitude':104.,
                 'accuracy_m':3.,'received_monotonic':100.,'age_at_receive_ms':0.}
@@ -129,6 +139,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             modules[name] = types.ModuleType(name)
         userspace = modules['pymobiledevice3.remote.userspace_tunnel']
         modules['pymobiledevice3.remote'].userspace_tunnel = userspace
+        userspace.USERSPACE_ACTIVE = True
         userspace._create_no_root_tunnel_provider = None
         attempts = 0
 
@@ -165,6 +176,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async def set(self, lat, lon):
                 current = json.loads((directory / 'worker.state.json').read_text())
                 self_test.assertTrue(current['clear_pending'])
+                self_test.assertEqual(current.get('test_ack_count', 0), 0)
                 events.append('set')
                 (directory / 'stop.json').write_text(json.dumps({'run_id': 'run'}))
 
@@ -179,9 +191,13 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         modules['pymobiledevice3.usbmux'].select_device = None
 
         with tempfile.TemporaryDirectory() as d:
-            directory = Path(d)
-            args = types.SimpleNamespace(session_dir=directory, run_id='run', identifier='target', transport='wifi', mode='hybrid')
-            (directory / 'fix.json').write_text(json.dumps(dict(run_id='run', sequence=1, source='network', latitude=1, longitude=2, accuracy_m=5, received_monotonic=time.monotonic(), age_at_receive_ms=0)))
+            directory = Path(d) / 'target'
+            directory.mkdir()
+            fix_file = Path(d) / 'fix.json'
+            args = types.SimpleNamespace(session_dir=directory, fix_file=fix_file, run_id='run',
+                                         identifier='target', transport='wifi', mode='test')
+            fix_file.write_text(json.dumps(dict(run_id='run', sequence=1, source='test', route='nemo',
+                latitude=1, longitude=2, accuracy_m=0, received_monotonic=time.monotonic(), age_at_receive_ms=0)))
             with patch.dict(sys.modules, modules):
                 await asyncio.wait_for(worker.run_worker(args), 8)
             state = json.loads((directory / 'worker.state.json').read_text())
@@ -192,8 +208,9 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state['state'], 'stopped')
             self.assertFalse(state['clear_pending'])
             self.assertEqual(state['last_sequence'], 1)
-            self.assertEqual(state['last_source'], 'network')
-            self.assertEqual(state['last_accuracy_m'], 5)
+            self.assertEqual(state['last_source'], 'test')
+            self.assertEqual(state['last_accuracy_m'], 0)
+            self.assertEqual(state['test_ack_count'], 1)
 
 class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_collected_continuous_ins_expires_during_set(self):
@@ -212,6 +229,7 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                'pymobiledevice3.services.dvt.instruments.location_simulation', 'pymobiledevice3.usbmux')
         modules={name:types.ModuleType(name) for name in names}
         userspace=modules['pymobiledevice3.remote.userspace_tunnel']
+        userspace.USERSPACE_ACTIVE = True
         modules['pymobiledevice3.remote'].userspace_tunnel=userspace
         userspace._create_no_root_tunnel_provider=None
         events=[]

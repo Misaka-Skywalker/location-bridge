@@ -28,8 +28,32 @@ final class BridgeStatusAuth {
     private static boolean integer(Object v,long min) { return (v instanceof Integer || v instanceof Long) && ((Number)v).longValue()>=min; }
     private static boolean number(Object v,double max) { if(v==null)return true; if(!(v instanceof Number))return false; double x=((Number)v).doubleValue();return Double.isFinite(x)&&x>=0&&x<=max; }
     private static boolean choice(Object value,String... allowed) { return value instanceof String && Arrays.asList(allowed).contains(value); }
+    private static boolean validLinkTest(Object value) {
+        if (!(value instanceof Map)) return false;
+        Map<?,?> result=(Map<?,?>)value;
+        if (result.size()!=3 || !integer(result.get("total"),1) || !integer(result.get("confirmed"),0)) return false;
+        long total=((Number)result.get("total")).longValue(), confirmed=((Number)result.get("confirmed")).longValue();
+        if (total>TermuxCommand.MAX_TARGETS || confirmed>total) return false;
+        Object state=result.get("result");
+        return "passed".equals(state) && confirmed==total || "partial".equals(state) && confirmed>0 && confirmed<total
+                || "failed".equals(state) && confirmed==0 || "cancelled".equals(state);
+    }
     static boolean validReport(Map<String,Object> m) {
-        if(m==null || !m.keySet().equals(FIELDS) || !integer(m.get("protocol"),1) || ((Number)m.get("protocol")).longValue()!=1
+        if (m==null || !m.keySet().containsAll(FIELDS)) return false;
+        int expectedFields=FIELDS.size();
+        if (m.containsKey("target_count")) {
+            if (!integer(m.get("target_count"),2) || !integer(m.get("connected_count"),0)) return false;
+            long total=((Number)m.get("target_count")).longValue();
+            if (total>TermuxCommand.MAX_TARGETS || ((Number)m.get("connected_count")).longValue()>total) return false;
+            expectedFields+=2;
+        }
+        if (m.containsKey("link_test")) {
+            if (!"test".equals(m.get("mode")) || !choice(m.get("phase"),"stopped","error")
+                    || !validLinkTest(m.get("link_test"))) return false;
+            expectedFields++;
+        }
+        if (m.size()!=expectedFields) return false;
+        if(!integer(m.get("protocol"),1) || ((Number)m.get("protocol")).longValue()!=1
                 || !(m.get("run_id") instanceof String) || !((String)m.get("run_id")).matches("none|run-[0-9a-f]{32}")
                 || !integer(m.get("sent_elapsed_ms"),1) || !integer(m.get("sent_utc_ms"),1)
                 || !choice(m.get("phase"),"not_started","connecting","connected","reconnecting","stopping","stopped","error","unknown")

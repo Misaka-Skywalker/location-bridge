@@ -65,6 +65,9 @@ flight-log-*.jsonl
 !/android/repo/setup-environment.sh
 !/android/repo/setup-target.py
 !/android/repo/setup-target-usb.sh
+!/android/repo/list-targets.py
+!/android/repo/bridge_targets.py
+!/android/repo/bridge_group.py
 !/android/repo/wheels/
 /android/repo/wheels/*
 !/android/repo/wheels/requirements.txt

@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import signal
@@ -14,6 +13,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from bridge_targets import (
+    canonical_udid, configured_targets, mobile_model, read_record,
+    remote_fields, remote_key_matches, safe_name,
+)
 
 BUNDLE = Path(__file__).resolve().parent
 GUEST_SETUP = '/mnt/lb-setup/setup-target.py'
@@ -21,11 +24,11 @@ GUEST_PYTHON = '/opt/location-bridge/bin/python'
 GUEST_MUX = '/mnt/lb-usbmuxd'
 FILES = (
     'bridge-launch.sh', 'bridge-usb-daemon.sh', 'bridge_discovery.py', 'bridge_external.py',
-    'bridge_fusion.py', 'bridge_service.py', 'bridge_status.py', 'bridge_usb.py',
-    'bridge_worker.py', 'configure-app-launch.py', 'configure-source.sh', 'external_location.py',
+    'bridge_fusion.py', 'bridge_group.py', 'bridge_service.py', 'bridge_status.py', 'bridge_targets.py',
+    'bridge_usb.py', 'bridge_worker.py', 'configure-app-launch.py', 'configure-source.sh',
+    'external_location.py', 'list-targets.py',
 )
 UDID = re.compile(r'[A-Za-z0-9-]{1,128}')
-MODEL = re.compile(r'i(?:Pad|Phone)[0-9]+,[0-9]+')
 PIN = re.compile(r'Enter this code on your device: ([0-9]{6})')
 
 
@@ -35,17 +38,12 @@ class SetupError(Exception):
 
 
 def target_config(root):
-    path = root / 'bridge-config.json'
     try:
-        value = json.loads(path.read_text(encoding='utf-8'))
-        if not isinstance(value, dict) or not valid_udid(value.get('udid')):
+        value = configured_targets(root / 'bridge-config.json')
+        if 'udid' in value and not valid_udid(value['udid']):
             raise ValueError('Invalid target configuration')
         return value
-    except FileNotFoundError:
-        if path.is_symlink():
-            raise SetupError(23) from None
-        return {}
-    except (OSError, ValueError):
+    except ValueError:
         raise SetupError(23) from None
 
 
@@ -97,16 +95,7 @@ def valid_udid(value):
 def same_udid(left, right):
     if not valid_udid(left) or not valid_udid(right):
         return False
-    left, right = left.lower(), right.lower()
-    # Some usbmuxd versions omit the dash in <ChipID>-<ECID>.
-    modern = r'[0-9a-f]{8}-?[0-9a-f]{16}'
-    if re.fullmatch(modern, left) and re.fullmatch(modern, right):
-        return left.replace('-', '') == right.replace('-', '')
-    return left == right
-
-
-def mobile_model(value):
-    return isinstance(value, str) and MODEL.fullmatch(value) is not None
+    return (canonical_udid(left) or left.lower()) == (canonical_udid(right) or right.lower())
 
 
 def guest(*command, binds=()):
@@ -119,15 +108,19 @@ def run(*command, timeout, capture=False):
                           stdout=subprocess.PIPE if capture else subprocess.DEVNULL, text=True)
 
 
-def guest_udid(step, udid, *, status_on_failure, binds=(), variables=()):
+def guest_confirmation(step, udid, *, status_on_failure, binds=(), variables=()):
     result = run(*guest('env', *variables, GUEST_PYTHON, GUEST_SETUP, step, udid, binds=binds),
                  timeout=80, capture=True)
     if result.returncode:
         if result.returncode in {22, 23, 24, 25, 26, 27}:
             raise SetupError(result.returncode)
         raise SetupError(status_on_failure)
-    confirmed = result.stdout.strip()
-    if not valid_udid(confirmed) or (udid and not same_udid(confirmed, udid)):
+    try:
+        confirmed = json.loads(result.stdout)
+    except ValueError:
+        raise SetupError(23) from None
+    if (not isinstance(confirmed, dict) or not canonical_udid(confirmed.get('id'))
+            or (udid and not same_udid(confirmed['id'], udid))):
         raise SetupError(23)
     return confirmed
 
@@ -164,8 +157,9 @@ def usb_pair(root, expected):
                     if time.monotonic() >= stop_at or opener.poll() not in (None, 0):
                         raise SetupError(24)
                     time.sleep(0.1)
-                return guest_udid('usb-guest', expected, status_on_failure=24, binds=(f'{sock}:{GUEST_MUX}',),
-                                  variables=(f'USBMUXD_SOCKET_ADDRESS={GUEST_MUX}',))
+                return guest_confirmation('usb-guest', expected, status_on_failure=24,
+                                          binds=(f'{sock}:{GUEST_MUX}',),
+                                          variables=(f'USBMUXD_SOCKET_ADDRESS={GUEST_MUX}',))
             finally:
                 start.unlink(missing_ok=True)
                 if opener.poll() is None:
@@ -196,7 +190,7 @@ async def usb_guest(expected):
     if len(devices) != 1:
         raise SetupError(24)
     serial = devices[0].serial
-    if not valid_udid(serial) or (expected and not same_udid(serial, expected)):
+    if not canonical_udid(serial) or (expected and not same_udid(serial, expected)):
         raise SetupError(23)
     client = await create_using_usbmux(serial=serial, connection_type='USB', autopair=False)
     async with client:
@@ -213,39 +207,36 @@ async def usb_guest(expected):
         if (not isinstance(recorded, dict) or not recorded.get('HostPrivateKey')
                 or recorded.get('HostID') != client.host_id):
             raise SetupError(26)
-        return client.udid
+        return dict(id=client.udid, name=safe_name(client.all_values.get('DeviceName')), model=model)
 
 
-def valid_remote_record(path, expected, *, require_peer):
-    if path.is_symlink():
-        return False
-    try:
-        value = plistlib.loads(path.read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException, OverflowError, TypeError):
-        return False
-    if not isinstance(value, dict):
-        return False
-    for key, size in (('private_key', 32), ('public_key', 32), ('peer_alt_irk', 16)):
-        if not isinstance(value.get(key), bytes) or len(value[key]) != size:
-            return False
+def remote_record(path, expected, *, require_peer):
+    value = read_record(path)
+    if not remote_fields(value):
+        return None
     peer = value.get('peer_udid')
     model = value.get('peer_model')
     if require_peer or peer is not None or model is not None:
-        return same_udid(peer, expected) and mobile_model(model)
+        return value if same_udid(peer, expected) and mobile_model(model) else None
     # Older records are keyed by the library-authenticated remote identifier.
-    return path.suffix == '.plist' and same_udid(path.stem.removeprefix('remote_'), expected)
+    if path.suffix == '.plist' and same_udid(path.stem.removeprefix('remote_'), expected):
+        return value
+    return None
 
 
 def matching_record(records, expected, *, require_peer):
-    from pymobiledevice3.remote.tunnel_service import Ed25519PrivateKey
+    for path in sorted(records.glob('remote_*.plist')):
+        if not same_udid(path.stem.removeprefix('remote_'), expected):
+            continue
+        value = remote_record(path, expected, require_peer=require_peer)
+        if value is not None and remote_key_matches(value):
+            return path, value
+    return None
 
-    matches = [path for path in records.glob('remote_*.plist')
-               if same_udid(path.stem.removeprefix('remote_'), expected)]
-    if len(matches) != 1 or not valid_remote_record(matches[0], expected, require_peer=require_peer):
-        return None
-    value = plistlib.loads(matches[0].read_bytes())
-    derived = Ed25519PrivateKey.from_private_bytes(value['private_key']).public_key().public_bytes_raw()
-    return matches[0] if derived == value['public_key'] else None
+
+def remote_metadata(path, value):
+    return dict(id=path.stem.removeprefix('remote_'), name=safe_name(value.get('peer_name')),
+                model=value.get('peer_model') or '')
 
 
 def wifi_guest(step, expected):
@@ -254,7 +245,7 @@ def wifi_guest(step, expected):
     records = get_home_folder()
     existing = matching_record(records, expected, require_peer=False)
     if existing:
-        return existing.stem.removeprefix('remote_')
+        return remote_metadata(*existing)
     if step == 'wifi-existing':
         raise SetupError(26)
     staged_records = Path('/mnt/lb-pair/.pymobiledevice3')
@@ -262,31 +253,34 @@ def wifi_guest(step, expected):
     if verified is None:
         has_records = any(staged_records.glob('remote_*.plist'))
         raise SetupError(23 if has_records else 26)
-    target = records / verified.name
+    path, value = verified
+    target = records / path.name
     if any(same_udid(path.stem.removeprefix('remote_'), expected) for path in records.glob('remote_*.plist')):
         # A damaged or outdated existing credential is left intact for manual recovery.
         raise SetupError(26)
     with tempfile.NamedTemporaryFile(dir=records, prefix='.setup-', delete=False) as stream:
         temporary = Path(stream.name)
     try:
-        shutil.copyfile(verified, temporary)
+        shutil.copyfile(path, temporary)
         os.link(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
-    return verified.stem.removeprefix('remote_')
+    return remote_metadata(path, value)
 
 
 def wifi_pair(root, expected):
     if not expected:
         raise SetupError(23)
     try:
-        return guest_udid('wifi-existing', expected, status_on_failure=22)
+        return guest_confirmation('wifi-existing', expected, status_on_failure=22)
     except SetupError as error:
         if error.status != 26:
             raise
     if not sys.stdout.isatty():
         raise SetupError(27)
     with tempfile.TemporaryDirectory(prefix='.wifi-', dir=root) as tmp:
+        # An existing legacy cache takes precedence over XDG in this guest library.
+        (Path(tmp) / '.pymobiledevice3').mkdir(mode=0o700)
         binds = (f'{tmp}:/mnt/lb-pair',)
         command = guest('env', 'HOME=/mnt/lb-pair', 'PYTHONUNBUFFERED=1', 'NO_COLOR=1', 'TERM=dumb',
                         '/opt/location-bridge/bin/pymobiledevice3', 'remote', 'pair-host',
@@ -302,7 +296,7 @@ def wifi_pair(root, expected):
                     displayed_pin = True
             if proc.wait() != 0:
                 raise SetupError(26 if displayed_pin else 27)
-        return guest_udid('wifi-import', expected, status_on_failure=26, binds=binds)
+        return guest_confirmation('wifi-import', expected, status_on_failure=26, binds=binds)
 
 
 def main(action, expected):
@@ -311,12 +305,12 @@ def main(action, expected):
     if action == 'usb-guest':
         from pymobiledevice3.exceptions import PairingDialogResponsePendingError, PasswordRequiredError, UserDeniedPairingError
         try:
-            print(asyncio.run(asyncio.wait_for(usb_guest(expected), 70)))
+            print(json.dumps(asyncio.run(asyncio.wait_for(usb_guest(expected), 70))))
         except (PairingDialogResponsePendingError, PasswordRequiredError, UserDeniedPairingError, TimeoutError):
             raise SetupError(25) from None
         return
     if action in ('wifi-existing', 'wifi-import'):
-        print(wifi_guest(action, expected))
+        print(json.dumps(wifi_guest(action, expected)))
         return
 
     root = Path.home() / 'location-bridge'
@@ -334,15 +328,30 @@ def main(action, expected):
            timeout=15).returncode:
         raise SetupError(22)
     config = target_config(root)
-    chosen = expected or config.get('udid', '')
     if action == 'usb_pair':
-        confirmed = usb_pair(root, chosen)
+        confirmed = usb_pair(root, expected)
+        transport = 'usb'
     elif action == 'wifi_pair':
-        confirmed = wifi_pair(root, chosen)
+        confirmed = wifi_pair(root, expected or config.get('udid', ''))
+        transport = 'wifi'
     else:
         raise SetupError(23)
-    if config.get('udid') != confirmed:
-        atomic_json(root / 'bridge-config.json', dict(config, udid=confirmed))
+    identifier = canonical_udid(confirmed['id'])
+    if identifier is None:
+        raise SetupError(23)
+    targets = config.setdefault('targets', [])
+    target = next((entry for entry in targets
+                   if isinstance(entry, dict) and canonical_udid(entry.get('id')) == identifier), None)
+    if target is None:
+        target = {}
+        targets.append(target)
+    target.update(id=identifier, **{transport: True})
+    if name := safe_name(confirmed.get('name')):
+        target['name'] = name
+    if mobile_model(confirmed.get('model')):
+        target['model'] = confirmed['model']
+    config.setdefault('udid', confirmed['id'])
+    atomic_json(root / 'bridge-config.json', config)
 
 
 if __name__ == '__main__':

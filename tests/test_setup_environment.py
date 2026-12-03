@@ -20,11 +20,12 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 REPO = Path(__file__).resolve().parents[1] / 'android' / 'repo'
+sys.path.insert(0, str(REPO))
 FILES = (
     'bridge-launch.sh', 'bridge-usb-daemon.sh', 'bridge_discovery.py', 'bridge_external.py',
-    'bridge_fusion.py', 'bridge_service.py', 'bridge_status.py', 'bridge_usb.py',
+    'bridge_fusion.py', 'bridge_group.py', 'bridge_service.py', 'bridge_status.py', 'bridge_targets.py', 'bridge_usb.py',
     'bridge_worker.py', 'configure-app-launch.py', 'configure-source.sh',
-    'external_location.py', 'migrate-target.py',
+    'external_location.py', 'list-targets.py', 'migrate-target.py',
 )
 
 COMMAND = """\
@@ -239,7 +240,7 @@ class RemotePairingTests(unittest.TestCase):
             data = {'private_key': b'1' * 32, 'public_key': b'2' * 32, 'peer_alt_irk': b'3' * 16,
                     'peer_udid': 'device-123', 'peer_model': 'iPhone18,1'}
             record.write_bytes(plistlib.dumps(data))
-            self.assertTrue(setup_target.valid_remote_record(record, 'device-123', require_peer=True))
+            self.assertIsNotNone(setup_target.remote_record(record, 'device-123', require_peer=True))
             self.assertTrue(setup_target.same_udid('00112233-0123456789ABCDEF', '001122330123456789abcdef'))
             self.assertFalse(setup_target.same_udid('device-123', 'device123'))
             for invalid in (
@@ -249,7 +250,7 @@ class RemotePairingTests(unittest.TestCase):
                 dict(data, private_key=b''),
             ):
                 record.write_bytes(plistlib.dumps(invalid))
-                self.assertFalse(setup_target.valid_remote_record(record, 'device-123', require_peer=True))
+                self.assertIsNone(setup_target.remote_record(record, 'device-123', require_peer=True))
 
     def test_usb_pair_checks_the_actual_device_and_durable_lockdown_record(self):
         setup_target = self.load_target()
@@ -260,7 +261,7 @@ class RemotePairingTests(unittest.TestCase):
         ]
         client = MagicMock()
         client.__aenter__.return_value = client
-        client.all_values = {'ProductType': 'iPad16,4'}
+        client.all_values = {'ProductType': 'iPad16,4', 'DeviceName': 'Navigation iPad'}
         client.udid = udid
         client.paired = False
         client.pair = AsyncMock()
@@ -286,7 +287,40 @@ class RemotePairingTests(unittest.TestCase):
             self.assertEqual(no_record.exception.status, 26)
 
             lookup_record.return_value = {'HostPrivateKey': b'test', 'HostID': 'test-host'}
-            self.assertEqual(asyncio.run(setup_target.usb_guest(udid.lower())), udid)
+            self.assertEqual(asyncio.run(setup_target.usb_guest(udid.lower())), {
+                'id': udid, 'name': 'Navigation iPad', 'model': 'iPad16,4',
+            })
+
+    def test_usb_pair_with_empty_input_keeps_default_and_adds_second_target(self):
+        setup_target = self.load_target()
+        old = '00112233-0123456789ABCDEF'
+        new = 'aabbccddfedcba9876543210'
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bridge = home / 'location-bridge'
+            bridge.mkdir()
+            source = bridge / 'source-config.json'
+            source.write_text('existing credential')
+            config = bridge / 'bridge-config.json'
+            config.write_text(json.dumps({'udid': old, 'custom': True,
+                                          'targets': [{'id': old, 'name': 'Old iPad', 'wifi': True}]}))
+            def checked_pair(root, expected):
+                self.assertEqual(root, bridge)
+                self.assertEqual(expected, '')
+                return {'id': new, 'name': 'New iPad', 'model': 'iPad16,4'}
+
+            with patch.object(Path, 'home', return_value=home), \
+                    patch.object(setup_target, 'run', return_value=SimpleNamespace(returncode=0)), \
+                    patch.object(setup_target, 'usb_pair', side_effect=checked_pair):
+                setup_target.main('usb_pair', '')
+
+            self.assertEqual(source.read_text(), 'existing credential')
+            self.assertEqual(json.loads(config.read_text()), {
+                'udid': old, 'custom': True,
+                'targets': [{'id': old, 'name': 'Old iPad', 'wifi': True},
+                            {'id': 'AABBCCDD-FEDCBA9876543210', 'name': 'New iPad',
+                             'model': 'iPad16,4', 'usb': True}],
+            })
 
     def test_wifi_shows_only_the_pin_and_imports_from_the_attempt_directory(self):
         setup_target = self.load_target()
@@ -301,11 +335,18 @@ class RemotePairingTests(unittest.TestCase):
         ])
         terminal = io.StringIO()
         terminal.isatty = lambda: True
+        paired = {'id': 'device-123', 'name': 'iPad', 'model': 'iPad16,4'}
+        def start_pair(command, **kwargs):
+            bind = next(argument for argument in command if argument.endswith(':/mnt/lb-pair'))
+            staged_home = Path(bind.removesuffix(':/mnt/lb-pair'))
+            self.assertTrue((staged_home / '.pymobiledevice3').is_dir())
+            return process
+
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(terminal), \
-                patch.object(setup_target, 'guest_udid',
-                             side_effect=[setup_target.SetupError(26), 'device-123']) as verify, \
-                patch.object(setup_target.subprocess, 'Popen', return_value=process) as start:
-            self.assertEqual(setup_target.wifi_pair(Path(tmp), 'device-123'), 'device-123')
+                patch.object(setup_target, 'guest_confirmation',
+                             side_effect=[setup_target.SetupError(26), paired]) as verify, \
+                patch.object(setup_target.subprocess, 'Popen', side_effect=start_pair) as start:
+            self.assertEqual(setup_target.wifi_pair(Path(tmp), 'device-123'), paired)
         self.assertEqual(terminal.getvalue(), 'Location Bridge PIN: 123456\n')
         command = start.call_args.args[0]
         self.assertIn('HOME=/mnt/lb-pair', command)

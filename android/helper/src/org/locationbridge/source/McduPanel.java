@@ -136,6 +136,13 @@ final class McduPanel extends LinearLayout {
             showMessage(bridgeDetails,Language.tr("terminal_open_failed".equals(str(commandStatus,"error",""))?"请点击 Termux 通知打开终端，让命令继续执行":commandState.equals("failed")?"请检查 Termux 应用调用设置和桥接脚本":commandState.equals("unconfirmed")?"尚未收到状态，请在 Termux 中检查启动结果":commandState.equals("completed")?"命令已结束，连接状态尚未确认":"正在调用 Termux，请处理可能出现的授权提示"));
             return;
         }
+        JSONObject test=report==null?null:report.optJSONObject("link_test");
+        if(test!=null) {
+            bridgeHeading.setText(LinkTestText.result(Language.code(),test.optString("result"),test.optInt("confirmed"),test.optInt("total"))+via);
+            if("passed".equals(test.optString("result"))) bridgeHeading.setTextColor(GREEN);
+            showMessage(bridgeDetails,report.optBoolean("clear_pending")?Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看"):"");
+            return;
+        }
         if(!fresh){
 
             bridgeHeading.setText(history?(phase.equals("stopped")?Language.tr("设备连接：上次连接已结束"):Language.tr("设备连接：连接状态未知"))+via:Language.tr("设备连接：尚未收到状态"));
@@ -157,8 +164,12 @@ final class McduPanel extends LinearLayout {
             case "error":state=Language.tr("连接异常");break;
             default:state=Language.tr("连接状态未知");
         }
-        bridgeHeading.setText(Language.tr("设备连接：")+state+via);
-        if(phase.equals("connected")) bridgeHeading.setTextColor(GREEN);
+        int total=report.optInt("target_count",0), online=report.optInt("connected_count",0);
+        String count=total>1 ? " · "+online+"/"+total : "";
+        String heading="test".equals(str(report,"mode","none"))
+                ? TargetPickerText.get(Language.code(),TargetPickerText.Key.LINK_TEST)+" · " : Language.tr("设备连接：");
+        bridgeHeading.setText(heading+state+count+via);
+        if(phase.equals("connected") && (total==0 || online==total)) bridgeHeading.setTextColor(GREEN);
         String issue=str(report,"issue","none"),worker=str(report,"worker_state","unknown");
         String detail;
         if(issue.equals("clear_unconfirmed")) detail=Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看");
