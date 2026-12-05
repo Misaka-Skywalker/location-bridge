@@ -27,11 +27,13 @@ public final class SetupReceiptTest {
             check(tar.waitFor() == 0, "create fixture");
             String archive = Base64.getEncoder().encodeToString(Files.readAllBytes(temp.resolve("archive.tgz")));
             Path receipts = temp.resolve("location-bridge/service/pair-results");
-            for (int exit : new int[]{27, 0, 20}) {
-                String nonce = UUID.randomUUID().toString();
-                check(launch(temp, archive, "wifi_pair", exit, nonce) == exit, "original exit code");
-                check(SetupCommand.pairReceiptExitCode(Files.readString(receipts.resolve(nonce))) == exit,
-                        "exit receipt survives cleanup");
+            for (String action : new String[]{"wifi_pair", "wifi_repair"}) {
+                for (int exit : new int[]{27, 0, 20, 30}) {
+                    String nonce = UUID.randomUUID().toString();
+                    check(launch(temp, archive, action, exit, nonce) == exit, "original exit code");
+                    check(SetupCommand.pairReceiptExitCode(Files.readString(receipts.resolve(nonce))) == exit,
+                            action + " exit receipt survives cleanup");
+                }
             }
             String install = UUID.randomUUID().toString();
             check(launch(temp, archive, "install", 0, install) == 0 && !Files.exists(receipts.resolve(install)),

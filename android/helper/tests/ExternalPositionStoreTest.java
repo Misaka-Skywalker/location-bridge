@@ -22,6 +22,9 @@ public final class ExternalPositionStoreTest {
         store.onLocation(point(20,100000000,false),5,UTC+1000,101*S);
         check(store.selected(101*S,UTC+1000).sequence==1,"rejected raw cannot replace approved candidate");
         check(store.selected(101*S,UTC+1000).position.latitude==30.57,"original coordinates retained");
+        byte[] speedOnly=ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putShort((short)0x81).putShort((short)100).array();
+        store.onLocation(speedOnly,20,UTC+1500,101*S+S/2);
+        check(store.selected(101*S+S/2,UTC+1500).sequence==1,"valid speed-only event retains prior position");
         gate.onTxt(102*S);
         check(store.selected(102*S,UTC+2000)==null,"TXT hides stored candidate");
         store.onLocation(point(10,100000000,false),6,UTC+2000,102*S);

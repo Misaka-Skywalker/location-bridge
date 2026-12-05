@@ -1,9 +1,15 @@
 import asyncio
+import fcntl
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'android/repo'))
@@ -62,6 +68,40 @@ class RequestTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(asyncio, 'start_server', return_value=FakeServer()), \
              mock.patch.object(asyncio, 'create_subprocess_exec', return_value=process):
             with self.assertRaises(InterruptedError): await bridge_usb.request('11'*32, stop_requested=lambda: True)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('flock'), 'requires Linux bash and flock')
+class UsbDaemonLeaseTests(unittest.TestCase):
+    def test_daemon_exits_on_lease_loss_and_ignores_late_callback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / 'run'
+            session.mkdir()
+            callback = session / 'open-usb'
+            shutil.copyfile(Path(bridge_usb.__file__).with_name('bridge-usb-daemon.sh'), callback)
+            started = root / 'started'
+            fake = root / 'usbmuxd'
+            fake.write_text(f'#!{sys.executable}\nfrom pathlib import Path\nimport os, signal\n'
+                            f'Path({str(started)!r}).write_text(str(os.getpid()))\nsignal.pause()\n')
+            fake.chmod(0o700)
+            env = os.environ | {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'TERMUX_USB_FD': '3'}
+            with (session / 'usb.lock').open('a+') as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX)
+                proc = subprocess.Popen(['bash', str(callback)], env=env)
+                try:
+                    deadline = time.monotonic() + 5
+                    while not (started.exists() and started.stat().st_size) and proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertTrue(started.exists() and started.stat().st_size)
+                finally:
+                    fcntl.flock(lease, fcntl.LOCK_UN)
+                    proc.wait(timeout=5)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(started.read_text()), 0)
+            started.unlink()
+            result = subprocess.run(['bash', str(callback)], env=env, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(started.exists())
 
 class SupervisorUsbTests(unittest.IsolatedAsyncioTestCase):
     async def run_case(self, lists, helper_result, mode='hybrid', transport='usb'):

@@ -15,10 +15,10 @@ final class UsbPortState {
     }
     static UsbPortState failure(String result) { return new UsbPortState(result,null,"unknown","unknown",false,false); }
     static UsbPortState enumeratedHost() { return new UsbPortState("host",null,"unknown","host",false,false); }
-    static boolean ipadCandidate(int vendor, int product, String productName) {
+    static boolean mobileDeviceCandidate(int vendor, int product, String productName) {
         if (vendor != 0x05ac || product < 0x1290 || product > 0x12af) return false;
         String name = productName == null ? "" : productName.toLowerCase(Locale.ROOT);
-        return !name.startsWith("iphone") && !name.startsWith("ipod") && !name.startsWith("apple tv");
+        return !name.startsWith("ipod") && !name.startsWith("apple tv");
     }
     static String field(String text, String name) {
         Matcher m=Pattern.compile("(?<![A-Za-z0-9_])"+Pattern.quote(name)+"=([^\\s,}\\]]+)").matcher(text);

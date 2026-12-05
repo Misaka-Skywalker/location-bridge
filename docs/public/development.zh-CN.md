@@ -14,7 +14,7 @@
 python3 android/helper/build.py --sdk /path/to/android-sdk --build-tools 36.0.0
 ```
 
-也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，并用 `JAVA_HOME` 选择 JDK。0.8.3 的构建输出为 `android/apks/location-bridge-source-0.8.3.apk`。请妥善保存本地签名密钥，后续覆盖更新已装 APK 时，Android 要求签名一致。CI 可通过 `--unsigned` 生成未签名 APK。源码归档不包含 SDK、密钥、APK 或生成的运行环境包。[下载预编译 APK 和安装指南](../../README.zh-CN.md#安装与连接)
+也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，并用 `JAVA_HOME` 选择 JDK。0.8.4 的构建输出为 `android/apks/location-bridge-source-0.8.4.apk`。请妥善保存本地签名密钥，后续覆盖更新已装 APK 时，Android 要求签名一致。CI 可通过 `--unsigned` 生成未签名 APK。源码归档不包含 SDK、密钥、APK 或生成的运行环境包。[下载预编译 APK 和安装指南](../../README.zh-CN.md#安装与连接)
 
 ## 准备本地部署的运行环境
 
@@ -24,7 +24,7 @@ python3 android/helper/build.py --sdk /path/to/android-sdk --build-tools 36.0.0
 python3 scripts/prepare_runtime.py
 ```
 
-该步骤需要联网，在 `android/repo/` 下生成 OCI 归档、wheel 包和校验清单。缓存已准备好时可使用 `--offline` 校验并使用缓存。这些生成文件不随源码发布。校验清单只能检查传输完整性，并非签名来源证明；请通过可信本地通道传输清单和文件。
+该步骤需要联网，在 `android/repo/` 下生成 OCI 归档、wheel 包和校验清单。首次在线准备成功后，可以使用 `--offline` 从已保存的镜像层和经过校验的 wheel 重新打包。这些生成文件不随源码发布。校验清单只能检查传输完整性，并非签名来源证明；请通过可信本地通道传输清单和文件。
 
 手动部署脚本需要在 Termux 中安装 Python、curl、`proot-distro`、`sha256sum` 和 tar，并将本地文件服务转发到 `127.0.0.1:18765`，用于提供文件和接收报告。`android/repo/install-runtime.sh` 校验清单并安装客户环境，`install-service.sh` 部署工作进程，`configure-source.sh` 启动本地助手配对。使用此流程时，请安排本地服务和文件传输，在替换服务前保留目标配置，再完成目标设备的 USB 或 Wi-Fi 配对。[目标设备配对步骤](app-launch.zh-CN.md#配对目标设备)
 

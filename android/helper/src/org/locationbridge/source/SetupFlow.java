@@ -5,7 +5,9 @@ final class SetupFlow {
     enum State {
         IDLE("idle", SetupText.Key.READY), RUNNING("running", SetupText.Key.RUNNING),
         INSTALLED("installed", SetupText.Key.INSTALLED), USB_PAIRED("usb_paired", SetupText.Key.USB_PAIRED),
-        WIFI_PAIRED("wifi_paired", SetupText.Key.WIFI_PAIRED), FAILED("failed", SetupText.Key.FAILED),
+        WIFI_PAIRED("wifi_paired", SetupText.Key.WIFI_PAIRED), WIFI_REPAIRED("wifi_repaired", SetupText.Key.WIFI_REPAIRED),
+        WIFI_REPAIR_TARGET("wifi_repair_target", SetupText.Key.WIFI_REPAIR_TARGET),
+        WIFI_REPAIR_MISSING("wifi_repair_missing", SetupText.Key.WIFI_REPAIR_MISSING), FAILED("failed", SetupText.Key.FAILED),
         BUSY("busy", SetupText.Key.BUSY), PERMISSION("permission", SetupText.Key.PERMISSION_ERROR),
         PACKAGES("packages", SetupText.Key.PACKAGES_ERROR), RUNTIME("runtime", SetupText.Key.RUNTIME_ERROR),
         TARGET("target", SetupText.Key.TARGET_ERROR), USB("usb", SetupText.Key.USB_ERROR),
@@ -48,11 +50,11 @@ final class SetupFlow {
     }
     static SetupText.Key waitMessage(String action, boolean targeted, long elapsed) {
         if ("usb_pair".equals(action)) return SetupText.Key.WAIT_USB;
-        if ("wifi_pair".equals(action)) {
-            return SetupRecovery.wifiDiscoveryMayBeActive(targeted, elapsed)
+        if (SetupRecovery.isWifiPair(action)) {
+            return SetupRecovery.wifiDiscoveryMayBeActive(action, targeted, elapsed)
                     ? SetupText.Key.WAIT_WIFI_DISCOVERY : SetupText.Key.WAIT_WIFI_RESULT;
         }
         return "install".equals(action) ? SetupText.Key.WAIT_INSTALL : SetupText.Key.RUNNING;
     }
-    boolean completed() { return state==State.USB_PAIRED || state==State.WIFI_PAIRED; }
+    boolean completed() { return state==State.USB_PAIRED || state==State.WIFI_PAIRED || state==State.WIFI_REPAIRED; }
 }

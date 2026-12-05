@@ -2,6 +2,14 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 0.8.4
+
+- Each receiver now has its own worker lock and cleanup record. If the supervisor exits unexpectedly, a replacement worker waits for the old worker to release the receiver. A pending cleanup stays visible when another device connects.
+- Automatic USB selection recognizes iPhones and can switch to the selected receiver over Wi-Fi if Android USB authorization fails. During installation or pairing, bridge commands report that the environment is busy.
+- A receiver that has forgotten its Wi-Fi pairing can be paired again. The helper asks for confirmation and keeps the existing record until the new pairing succeeds.
+- Speed-only BLE notifications preserve the last valid position. When Android switches back to a fresh GPS or fused fix, forwarding resumes with its original sample time.
+- Online runtime preparation now saves the verified wheels for offline rebuilds.
+
 ## 0.8.3
 
 - Link test now shows the receivers, route and start button together. When a bridge is already active, **Disconnect and test** waits for the confirmed session to clear and close before starting the test.

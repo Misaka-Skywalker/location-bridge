@@ -10,25 +10,26 @@ final class SetupRecovery {
     private static final long WIFI_TIMEOUT_MS = 260_000;
     private static final long WIFI_EXISTING_RECORD_TIMEOUT_MS = 80_000;
 
-    private static long wifiLookupMillis(boolean targeted) {
-        return targeted ? WIFI_EXISTING_RECORD_TIMEOUT_MS : 0;
+    private static long wifiLookupMillis(String action, boolean targeted) {
+        return targeted || SetupCommand.WIFI_REPAIR.equals(action) ? WIFI_EXISTING_RECORD_TIMEOUT_MS : 0;
     }
-    static boolean wifiDiscoveryMayBeActive(boolean targeted, long elapsed) {
-        return elapsed < WIFI_DISCOVERY_CUTOFF_MS + wifiLookupMillis(targeted);
+    static boolean wifiDiscoveryMayBeActive(String action, boolean targeted, long elapsed) {
+        return elapsed < WIFI_DISCOVERY_CUTOFF_MS + wifiLookupMillis(action, targeted);
     }
     static long remainingSeconds(String action, boolean targeted, long start, long now) {
         if (start <= 0 || now < start) return 0;
         long timeout = INSTALL_TIMEOUT_MS;
         if ("usb_pair".equals(action)) timeout = USB_TIMEOUT_MS;
-        if ("wifi_pair".equals(action)) timeout = WIFI_TIMEOUT_MS + wifiLookupMillis(targeted);
+        if (isWifiPair(action)) timeout = WIFI_TIMEOUT_MS + wifiLookupMillis(action, targeted);
         return Math.max(0, (timeout - (now - start) + 999) / 1000);
     }
     static boolean expired(String state, String action, boolean targeted, long start, long now) {
         return "running".equals(state) && remainingSeconds(action, targeted, start, now) == 0;
     }
     static boolean isPair(String action) {
-        return "usb_pair".equals(action) || "wifi_pair".equals(action);
+        return "usb_pair".equals(action) || isWifiPair(action);
     }
+    static boolean isWifiPair(String action) { return "wifi_pair".equals(action) || SetupCommand.WIFI_REPAIR.equals(action); }
     static boolean canAbandonPair(String state, String action, String currentNonce, String displayedNonce) {
         return "running".equals(state) && isPair(action) && accepts(currentNonce, displayedNonce);
     }

@@ -49,12 +49,12 @@ final class UsbHostController {
         if("unavailable".equals(state.result)) android.util.Log.w("LocationBridgeUsb","USB state unavailable: chars="+text.length()+", manager="+text.contains("port_manager={")+", permissionDenied="+text.contains("Permission Denial"));
         return state;
     }
-    List<String> ipadCandidates() {
+    List<String> mobileDeviceCandidates() {
         UsbManager manager = context.getSystemService(UsbManager.class);
         List<String> paths = new ArrayList<>();
         if (manager == null) return paths;
         for (UsbDevice device : manager.getDeviceList().values()) {
-            if (UsbPortState.ipadCandidate(device.getVendorId(), device.getProductId(), device.getProductName()))
+            if (UsbPortState.mobileDeviceCandidate(device.getVendorId(), device.getProductId(), device.getProductName()))
                 paths.add(device.getDeviceName());
         }
         return paths;
@@ -70,7 +70,7 @@ final class UsbHostController {
         try {
             gate.check();
             if ("auto".equals(operation)) {
-                if (!ipadCandidates().isEmpty()) return new Result("host",false,UsbPortState.enumeratedHost());
+                if (!mobileDeviceCandidates().isEmpty()) return new Result("host",false,UsbPortState.enumeratedHost());
                 if (configuredUsbAdb()) return new Result("adb_active",false,state);
             }
             if(context.checkSelfPermission(Manifest.permission.DUMP)!=PackageManager.PERMISSION_GRANTED) return new Result("permission_required",false,state);

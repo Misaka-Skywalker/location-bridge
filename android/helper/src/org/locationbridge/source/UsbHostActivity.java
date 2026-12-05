@@ -64,11 +64,11 @@ public final class UsbHostActivity extends Activity {
             if ("auto".equals(operation)) {
                 List<String> devices=List.of();
                 if ("host".equals(result.result)) {
-                    devices=controller.ipadCandidates();
+                    devices=controller.mobileDeviceCandidates();
                     long settle=Math.min(deadline-300,SystemClock.elapsedRealtime()+5000);
                     while (devices.isEmpty() && !cancelled.get() && SystemClock.elapsedRealtime()<settle) {
                         Thread.sleep(200);
-                        devices=controller.ipadCandidates();
+                        devices=controller.mobileDeviceCandidates();
                     }
                 }
                 if(cancelled.get()) return;

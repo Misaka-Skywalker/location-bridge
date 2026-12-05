@@ -14,7 +14,7 @@ The helper supports Android API 31 or newer. Install a JDK 17 or newer, Android 
 python3 android/helper/build.py --sdk /path/to/android-sdk --build-tools 36.0.0
 ```
 
-Alternatively set `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Use `JAVA_HOME` to select the JDK. Version 0.8.3 builds to `android/apks/location-bridge-source-0.8.3.apk`. Keep the local signing key secure for future upgrades. Android requires the same signing key when updating an installed APK in place. For unsigned CI builds, pass `--unsigned`. The source archive excludes SDKs, keys, APKs and generated runtime bundles. [Prebuilt APK and installation](../../README.md#install-and-connect)
+Alternatively set `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Use `JAVA_HOME` to select the JDK. Version 0.8.4 builds to `android/apks/location-bridge-source-0.8.4.apk`. Keep the local signing key secure for future upgrades. Android requires the same signing key when updating an installed APK in place. For unsigned CI builds, pass `--unsigned`. The source archive excludes SDKs, keys, APKs and generated runtime bundles. [Prebuilt APK and installation](../../README.md#install-and-connect)
 
 ## Prepare a runtime for local staging
 
@@ -24,7 +24,7 @@ On a Mac with Python and pip, prepare the pinned Linux ARM64 guest image and has
 python3 scripts/prepare_runtime.py
 ```
 
-This needs Internet access and produces an OCI archive, wheel bundle and checksum manifest under `android/repo/`. With already populated caches, `--offline` validates and uses those caches. These generated artifacts are excluded from the source release. The manifest checks transfer integrity; it is not a signed provenance statement, so transfer it and the artifacts over a trusted local channel.
+This needs Internet access and produces an OCI archive, wheel bundle and checksum manifest under `android/repo/`. After one successful online preparation, `--offline` rebuilds the bundle from the saved image layers and verified wheels. These generated artifacts are excluded from the source release. The manifest checks transfer integrity; it is not a signed provenance statement, so transfer it and the artifacts over a trusted local channel.
 
 The manual staging scripts expect Python, curl, `proot-distro`, `sha256sum` and tar in Termux, plus a local forwarded server at `127.0.0.1:18765` serving the staged files and accepting their report requests. `android/repo/install-runtime.sh` verifies the manifest and sets up the guest runtime. `install-service.sh` stages the worker, and `configure-source.sh` starts local helper pairing. For this route, set up the local server and file transfer, preserve the target configuration before replacing the service, then complete USB or Wi-Fi target pairing. [Target pairing steps](app-launch.md#pair-the-target)
 

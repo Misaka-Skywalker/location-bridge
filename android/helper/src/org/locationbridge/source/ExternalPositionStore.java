@@ -15,7 +15,7 @@ final class ExternalPositionStore {
     void onLocation(byte[] payload,long sequence,long wall,long nanos) {
         try {
             LnsDecoder.LocationSpeed point=LnsDecoder.decodeLocationSpeed(payload);
-            if (!point.validPosition) {
+            if (point.positionStatus != 1) {
                 gate.invalidatePosition(nanos);accepted=null;return;
             }
             if (point.validPosition && gate.onPosition(point.utcMillis,wall,nanos))

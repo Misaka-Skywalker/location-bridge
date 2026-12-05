@@ -24,6 +24,8 @@ Open **Settings → Pair new device** in the Android helper. Each attempt pairs 
 
 Return to the helper for the result. If the terminal has exited but the screen is still waiting, leave the pairing page open briefly to read the saved result, or tap **Stop waiting** and retry. Open **Settings → Paired devices** to check the list. Pairing another receiver keeps the existing records and the default device.
 
+If an iPhone or iPad has forgotten Location Bridge, disconnect any active bridge session. In the Android helper, open **Settings → Paired devices → Repair Wi-Fi pairing**, select the affected device, and confirm. Follow the Wi-Fi steps above and enter the new code on that device. Repair requires iOS/iPadOS 27 or later. The helper replaces the selected device’s saved Wi-Fi record after a successful PIN pairing and identity check. If pairing fails, the saved record is kept. USB pairing, other devices, and the default device are preserved.
+
 ## Choose receiving devices
 
 After upgrading, open the final step of **Setup** and install or update the components. Pair devices individually, then tap **Connect**. One eligible device connects directly. With several eligible devices, the picker shows names, identifier suffixes and available transports. The list comes from local pairing records, so offline devices can also appear. Open **Settings → Paired devices** to view the list at any time, or choose **Add device** to pair another target.

@@ -25,7 +25,7 @@ final class PositionPublication {
             this.positionFilter=positionFilter;
         }
     }
-    private final Map<String,Long> lastElapsed = new HashMap<>();
+    private final Map<String,Output> highWater = new HashMap<>();
     private long sequence;
     private Output last;
     synchronized void clearGpsMotion() {
@@ -84,10 +84,18 @@ final class PositionPublication {
         String source=measured!=null?measured.source:"inertial";
         long elapsed=measured!=null?measured.elapsed:prediction.elapsed;
         if (last!=null && elapsed==last.elapsed && source.equals(last.source)) return last;
-        if (elapsed<=lastElapsed.getOrDefault(source,0L)) return null;
-        lastElapsed.put(source,elapsed);
+        Output prior=highWater.get(source);
+        if (prior!=null && elapsed<=prior.elapsed) {
+            // A still-selected candidate can return after another provider takes over.
+            // Object identity ensures a different or withdrawn fix cannot replay it.
+            if (measured==null || last==null || source.equals(last.source)
+                    || prior==null || prior.measured!=measured || elapsed!=prior.elapsed) return null;
+            last=new Output(prior.measured,prior.position,null,++sequence,prior.positionFilter);
+            return last;
+        }
         last=measured!=null ? measuredOutput(measured,now) :
                 new Output(null,null,prediction,++sequence,null);
+        highWater.put(source,last);
         return last;
     }
 }

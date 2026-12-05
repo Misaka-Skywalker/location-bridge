@@ -11,6 +11,9 @@ public final class SetupRecoveryTest {
         check(SetupRecovery.expired("running","wifi_pair",false,start,start+260_000),"untargeted Wi-Fi recovers at the pairing deadline");
         check(!SetupRecovery.expired("running","wifi_pair",true,start,start+313_000),"targeted Wi-Fi allows an extra record lookup");
         check(SetupRecovery.expired("running","wifi_pair",true,start,start+340_000),"targeted Wi-Fi still has a deadline");
+        check(!SetupRecovery.expired("running","wifi_repair",true,start,start+313_000),"repair waits through record verification and replacement");
+        check(SetupRecovery.expired("running","wifi_repair",true,start,start+340_000),"repair has the targeted Wi-Fi deadline");
+        check(SetupRecovery.canAbandonPair("running","wifi_repair","current","current"),"repair counts as pairing for recovery");
         check(SetupRecovery.remainingSeconds("usb_pair",false,start,start+219_999)==1,"display never rounds down to zero during a wait");
         check(SetupRecovery.remainingSeconds("usb_pair",false,start,start+220_000)==0,"display ends at the same deadline as recovery");
         check(SetupRecovery.expired("running","install",false,start,start-1),"reboot expires old monotonic start");

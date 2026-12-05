@@ -320,8 +320,20 @@ public final class MainActivity extends Activity {
                 .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null);
             if(labels.length==0) builder.setMessage(pickerText(TargetPickerText.Key.NO_PAIRED));
             else builder.setMessage(android.text.TextUtils.join("\n\n",labels));
+            ArrayList<TargetDirectory.Device> wifi=new ArrayList<>();
+            for(TargetDirectory.Device device:paired) if(device.wifi) wifi.add(device);
+            if(!wifi.isEmpty()) builder.setNeutralButton(setupText(SetupText.Key.WIFI_REPAIR),
+                    (d,w)->chooseWifiRepairTarget(wifi));
             pickerDialog=builder.show();
         });
+    }
+    private void chooseWifiRepairTarget(ArrayList<TargetDirectory.Device> devices) {
+        String[] labels=new String[devices.size()]; fillTargetLabels(devices,labels);
+        pickerDialog=pickerBuilder().setTitle(setupText(SetupText.Key.WIFI_REPAIR_CHOOSE))
+                .setItems(labels,(dialog,index)->startActivity(new Intent(this,PairDeviceActivity.class)
+                        .putExtra(PairDeviceActivity.REPAIR_TARGET,devices.get(index).id)
+                        .putExtra(PairDeviceActivity.REPAIR_LABEL,labels[index])))
+                .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
     }
     private void showDirectoryFailure(String error,Runnable retry) {
         android.app.AlertDialog.Builder builder=pickerBuilder().setMessage(pickerText(TargetPickerText.Key.ERROR))

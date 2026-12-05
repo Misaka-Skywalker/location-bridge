@@ -9,6 +9,7 @@ action=${1:-}
 udid=${2:-}
 case "$action" in
   install|usb_pair|wifi_pair) ;;
+  wifi_repair) [[ "$udid" =~ ^([a-fA-F0-9]{8}-[a-fA-F0-9]{16}|[a-fA-F0-9]{40})$ ]] || exit 23 ;;
   *) exit 23 ;;
 esac
 [[ $# -le 2 && ( -z "$udid" || "$udid" =~ ^[A-Za-z0-9-]{1,128}$ ) ]] || exit 23
@@ -50,7 +51,7 @@ if [[ "$action" != install ]]; then
   python "$bundle_dir/setup-target.py" "$action" "$udid" 9>&-
   result=$?
   case "$result" in
-    0|22|23|24|25|26|27|29) exit "$result" ;;
+    0|22|23|24|25|26|27|29|30) exit "$result" ;;
     *) exit 26 ;;
   esac
 fi

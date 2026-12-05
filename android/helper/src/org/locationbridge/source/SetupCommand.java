@@ -2,11 +2,14 @@ package org.locationbridge.source;
 
 /** Fixed setup actions and Termux result codes. User input is passed only as a separate argument. */
 final class SetupCommand {
+    static final String WIFI_REPAIR = "wifi_repair";
+
     static boolean validAction(String action) {
-        return "install".equals(action) || "usb_pair".equals(action) || "wifi_pair".equals(action);
+        return "install".equals(action) || SetupRecovery.isPair(action);
     }
-    static boolean validTarget(String udid) {
-        return udid!=null && (udid.isEmpty() || udid.matches("[a-fA-F0-9]{8}-[a-fA-F0-9]{16}|[a-fA-F0-9]{40}"));
+    static boolean validTarget(String action, String udid) {
+        return udid!=null && (udid.isEmpty() ? !WIFI_REPAIR.equals(action)
+                : udid.matches("[a-fA-F0-9]{8}-[a-fA-F0-9]{16}|[a-fA-F0-9]{40}"));
     }
     static String result(String action,int code) {
         if (!validAction(action)) return "failed";
@@ -15,13 +18,14 @@ final class SetupCommand {
             case 20: return "busy";
             case 21: return "packages";
             case 22: return "runtime";
-            case 23: return "target";
+            case 23: return WIFI_REPAIR.equals(action)?"wifi_repair_target":"target";
             case 24: return "usb";
             case 25: return "trust";
             case 26: return "pairing";
             case 27: return "network";
             case 28: return "arch";
             case 29: return "already_paired";
+            case 30: return WIFI_REPAIR.equals(action)?"wifi_repair_missing":"failed";
             default: return "failed";
         }
     }
@@ -46,7 +50,7 @@ final class SetupCommand {
             "    exit \"$result\"\n" +
             "}\n" +
             "trap finish EXIT\n" +
-            "if [[ \"$2\" == usb_pair || \"$2\" == wifi_pair ]]; then\n" +
+            "if [[ \"$2\" == usb_pair || \"$2\" == wifi_pair || \"$2\" == " + WIFI_REPAIR + " ]]; then\n" +
             "    [[ \"${4:-}\" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || exit 26\n" +
             "    receipts=\"$root/service/pair-results\"\n" +
             "    mkdir -p -- \"$receipts\"\n" +

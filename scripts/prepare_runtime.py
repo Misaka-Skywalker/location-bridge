@@ -76,7 +76,7 @@ def prepare_image(offline):
 def prepare_wheels(offline):
     cache = ROOT / 'wheels'
     requirements = cache / 'requirements.txt'
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(dir=cache) as temp:
         cmd = [sys.executable, '-m', 'pip', 'download', '--dest', temp, '--require-hashes',
                '--only-binary=:all:', '--no-deps', '--implementation', 'cp', '--python-version', '3.13',
                '--abi', 'cp313', '--abi', 'abi3', '--abi', 'none',
@@ -87,10 +87,16 @@ def prepare_wheels(offline):
             cmd += ['--no-index', '--find-links', str(cache)]
         subprocess.run(cmd, check=True)
         bundle = ROOT / 'wheel-bundle.tar'
-        with tarfile.open(bundle, 'w') as tar:
+        stage = Path(temp)
+        wheels = sorted(stage.glob('*.whl'))
+        with tarfile.open(stage / bundle.name, 'w') as tar:
             tar_add(tar, 'wheels/requirements.txt', requirements.read_bytes())
-            for wheel in sorted(Path(temp).glob('*.whl')):
+            for wheel in wheels:
                 tar_add(tar, 'wheels/' + wheel.name, wheel.read_bytes())
+        if not offline:
+            for wheel in wheels:
+                wheel.replace(cache / wheel.name)
+        (stage / bundle.name).replace(bundle)
     return bundle
 
 

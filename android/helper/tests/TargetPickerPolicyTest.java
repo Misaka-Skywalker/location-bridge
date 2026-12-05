@@ -19,7 +19,7 @@ public final class TargetPickerPolicyTest {
         check(TargetPickerPolicy.active("connected"));
         check(TargetPickerPolicy.active("stopping"));
         check(!TargetPickerPolicy.active("clear_pending"));
-        check(TargetPickerPolicy.stoppable("clear_pending"));
+        check(!TargetPickerPolicy.stoppable("clear_pending"));
         check(!TargetPickerPolicy.stoppable("idle"));
         check(!TargetPickerPolicy.stoppable("error"));
         check(!TargetPickerPolicy.stoppable(null));

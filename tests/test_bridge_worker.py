@@ -122,7 +122,26 @@ if __name__ == '__main__': unittest.main()
 
 class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_stop_clear_and_reconnect(self):
+        await self.exercise_worker()
+
+    async def test_released_supervisor_lease_clears_under_the_target_lock(self):
+        await self.exercise_worker(lose_lease=True)
+
+    async def test_worker_exits_on_lease_loss_while_the_target_is_locked(self):
+        await self.exercise_worker(lose_lease=True, target_busy=True)
+
+    async def test_worker_honors_stop_while_the_target_is_locked(self):
+        await self.exercise_worker(target_busy=True)
+
+    async def test_worker_waits_for_previous_target_owner_to_leave(self):
+        await self.exercise_worker(target_busy=True, handoff=True)
+
+    async def test_failed_clear_leaves_the_previous_target_obligation_pending(self):
+        await self.exercise_worker(clear_fails=True)
+
+    async def exercise_worker(self, *, lose_lease=False, target_busy=False, handoff=False, clear_fails=False):
         import asyncio
+        import fcntl
         import sys
         import time
         import types
@@ -172,13 +191,24 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self, dvt): pass
             async def __aenter__(self): return self
             async def __aexit__(self, *args): events.append('location_close')
-            async def clear(self): events.append('clear')
+            async def clear(self):
+                with target_lock.open('a+') as competing_worker:
+                    with self_test.assertRaises(BlockingIOError):
+                        fcntl.flock(competing_worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                events.append('clear')
+                if clear_fails:
+                    (directory / 'stop.json').write_text(json.dumps({'run_id': 'run'}))
+                    raise OSError('clear did not reach the device')
             async def set(self, lat, lon):
                 current = json.loads((directory / 'worker.state.json').read_text())
                 self_test.assertTrue(current['clear_pending'])
                 self_test.assertEqual(current.get('test_ack_count', 0), 0)
                 events.append('set')
-                (directory / 'stop.json').write_text(json.dumps({'run_id': 'run'}))
+                self_test.assertTrue(json.loads(pending_record.read_text())['clear_pending'])
+                if lose_lease:
+                    fcntl.flock(supervisor, fcntl.LOCK_UN)
+                else:
+                    (directory / 'stop.json').write_text(json.dumps({'run_id': 'run'}))
 
         self_test = self
         userspace.UserspaceRsdTunnel = Tunnel
@@ -198,9 +228,43 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                                          identifier='target', transport='wifi', mode='test')
             fix_file.write_text(json.dumps(dict(run_id='run', sequence=1, source='test', route='nemo',
                 latitude=1, longitude=2, accuracy_m=0, received_monotonic=time.monotonic(), age_at_receive_ms=0)))
-            with patch.dict(sys.modules, modules):
-                await asyncio.wait_for(worker.run_worker(args), 8)
+            with patch.dict(sys.modules, modules), (Path(d) / 'supervisor.lock').open('a+') as supervisor:
+                args.supervisor_lock = Path(supervisor.name)
+                fcntl.flock(supervisor, fcntl.LOCK_EX)
+                args.target_dir = Path(d) / 'targets'
+                args.target_dir.mkdir()
+                target_lock = args.target_dir / 'target.lock'
+                pending_record = args.target_dir / 'target.json'
+                if target_busy or clear_fails:
+                    pending_record.write_text(json.dumps({'clear_pending': True}))
+                if target_busy:
+                    with target_lock.open('a+') as competing_worker:
+                        fcntl.flock(competing_worker, fcntl.LOCK_EX)
+                        task = asyncio.create_task(worker.run_worker(args))
+                        await asyncio.sleep(.4)
+                        self.assertEqual(attempts, 0)
+                        if handoff:
+                            fcntl.flock(competing_worker, fcntl.LOCK_UN)
+                        elif lose_lease:
+                            fcntl.flock(supervisor, fcntl.LOCK_UN)
+                        else:
+                            (directory / 'stop.json').write_text(json.dumps({'run_id': 'run'}))
+                        await asyncio.wait_for(task, 8 if handoff else 1)
+                else:
+                    await asyncio.wait_for(worker.run_worker(args), 8)
             state = json.loads((directory / 'worker.state.json').read_text())
+            if target_busy and not handoff:
+                self.assertEqual(attempts, 0)
+                self.assertTrue(state['clear_pending'])
+                self.assertTrue(json.loads(pending_record.read_text())['clear_pending'])
+                return
+            if clear_fails:
+                self.assertIn('clear', events)
+                self.assertNotIn('set', events)
+                self.assertTrue(state['clear_pending'])
+                self.assertTrue(json.loads(pending_record.read_text())['clear_pending'])
+                return
+            self.assertFalse(json.loads(pending_record.read_text())['clear_pending'])
             self.assertEqual(attempts, 2)
             self.assertEqual(events.count('set'), 1)
             self.assertEqual(events.count('clear'), 2)
@@ -215,6 +279,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_collected_continuous_ins_expires_during_set(self):
         import asyncio
+        import fcntl
         import sys
         import types
         from unittest.mock import patch
@@ -264,6 +329,9 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as d:
             directory=Path(d)
             args=types.SimpleNamespace(session_dir=directory,run_id='run',identifier='target',transport='wifi',mode='fusion')
+            args.supervisor_lock = directory / 'supervisor.lock'
+            args.target_dir = directory / 'targets'
+            args.target_dir.mkdir()
             async def provide():
                 while not (directory/'worker.state.json').exists() or 'clear' not in events:
                     await asyncio.sleep(.01)
@@ -288,7 +356,8 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         done.set()
                         await collector
-            with patch.dict(sys.modules,modules):
+            with patch.dict(sys.modules,modules), args.supervisor_lock.open('a+') as supervisor:
+                fcntl.flock(supervisor, fcntl.LOCK_EX)
                 await asyncio.wait_for(asyncio.gather(worker.run_worker(args),provide()),5)
             self.assertIn('set',events)
             self.assertLess(events.index('set_finished'),len(events)-1)

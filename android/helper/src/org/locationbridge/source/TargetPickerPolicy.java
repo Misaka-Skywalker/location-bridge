@@ -16,7 +16,7 @@ final class TargetPickerPolicy {
     static boolean active(String state) {
         return "connecting".equals(state) || "connected".equals(state) || "stopping".equals(state);
     }
-    static boolean stoppable(String state) { return active(state) || "clear_pending".equals(state); }
+    static boolean stoppable(String state) { return active(state); }
     static String deviceLabel(String name,String id,boolean usb,boolean wifi) {
         String shortId=shortId(id);
         String label=name==null || name.trim().isEmpty()?shortId:name+"  ·  "+shortId;

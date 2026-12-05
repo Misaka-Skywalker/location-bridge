@@ -72,10 +72,15 @@ final class SetupRunner {
         }
     }
     static synchronized PairProgress pairProgress(Context context) {
+        return pairProgress(context, null);
+    }
+    static synchronized PairProgress pairProgress(Context context, String repairTarget) {
         SharedPreferences p = prefs(context);
         long now = SystemClock.elapsedRealtime();
         String state = expire(p, now);
-        SetupFlow flow = new SetupFlow(view(context, p, state), installed(context), lastPairState(p));
+        String lastResult = repairTarget == null || repairTarget.equals(p.getString("pair_repair_target", null))
+                ? lastPairState(p) : null;
+        SetupFlow flow = new SetupFlow(view(context, p, state), installed(context), lastResult);
         if (!"running".equals(state)) return new PairProgress(flow, null, 0, null);
         String action = p.getString("action", "");
         long start = p.getLong("start", 0);
@@ -92,6 +97,11 @@ final class SetupRunner {
         if (SetupRecovery.isPair(p.getString("action", "")) && !"running".equals(state) && !"idle".equals(state))
             return state;
         return null;
+    }
+    private static SharedPreferences.Editor recordPairTarget(SharedPreferences.Editor editor, String action, String udid) {
+        if (SetupRecovery.isPair(action))
+            editor.putString("pair_repair_target", SetupCommand.WIFI_REPAIR.equals(action) ? udid : null);
+        return editor;
     }
     private static SharedPreferences.Editor finished(SharedPreferences p, String action, String state) {
         return p.edit().putString("action", action).putString("state", state)
@@ -137,16 +147,16 @@ final class SetupRunner {
         if (!SetupCommand.validAction(action)) throw new IllegalArgumentException("unknown setup action");
         if (SetupRecovery.isPair(action) && !installed(context)) return;
         try {
-            String failure = checkPrerequisites(context, udid);
+            String failure = checkPrerequisites(context, action, udid);
             if (failure == null) dispatch(context, p, action, udid);
-            else finished(p, action, failure).commit();
+            else recordPairTarget(finished(p, action, failure), action, udid).commit();
         } catch (IOException | RuntimeException error) {
-            finished(p, action, "failed").commit();
+            recordPairTarget(finished(p, action, "failed"), action, udid).commit();
             throw error;
         }
     }
-    private static String checkPrerequisites(Context context, String udid) {
-        if (!SetupCommand.validTarget(udid)) return "target";
+    private static String checkPrerequisites(Context context, String action, String udid) {
+        if (!SetupCommand.validTarget(action, udid)) return "target";
         if (context.checkSelfPermission(TermuxBridge.PERMISSION) != PackageManager.PERMISSION_GRANTED)
             return "permission";
         PackageManager pm = context.getPackageManager();
@@ -177,7 +187,7 @@ final class SetupRunner {
                 .putString("pair_state", lastPairState(p)).putBoolean("targeted", !udid.isEmpty())
                 .putLong("start",SystemClock.elapsedRealtime()).putString("pending_digest",digest);
         if ("install".equals(action)) issued.putBoolean("installed",false);
-        if (!issued.commit()) {
+        if (!recordPairTarget(issued, action, udid).commit()) {
             callback.cancel(); throw new IOException("could not save setup request");
         }
         try {

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import shutil
 import socket
 import stat
 import subprocess
@@ -173,19 +174,32 @@ def lock_file():
 
 
 @contextlib.contextmanager
-def selection_lock():
+def selection_lock(*, read_only=False):
     # Serialize publishing a new run with selecting which run to stop.
-    APP.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (APP / 'selection.lock').open('a+') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    path = APP / 'selection.lock'
+    if read_only:
+        try:
+            lock = path.open('rb')
+        except FileNotFoundError:
+            yield
+            return
+    else:
+        APP.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock = path.open('a+')
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
         yield
 
 
 def running():
-    with lock_file() as lock:
-        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError: return True
-        return False
+    try:
+        with (APP / 'service.lock').open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
 
 
 def active_supervisor(info):
@@ -212,19 +226,42 @@ def active_supervisor(info):
         return False
 
 
+def target_store():
+    return APP / 'target-clear'
+
+
+def legacy_pending_targets(info):
+    if not info or info.get('clear_tracking') is True:
+        return set()
+    run_id = info['run_id']
+    return {bridge_group.target_key(udid)
+            for udid, directory in bridge_group.target_sessions(info).items()
+            if bridge_group.run_record(directory / 'final.status.json', run_id).get('clear_pending') is not False}
+
+
+def preserve_legacy_cleanup(info):
+    # The old format recorded cleanup only inside the current session.
+    for udid in legacy_pending_targets(info):
+        bridge_group.write_clear_pending(target_store(), udid, True)
+
+
 def target_snapshot():
     """Read the active run ID and target states without contacting devices."""
-    with selection_lock():
+    with selection_lock(read_only=True):
         info = current()
+        pending = bridge_group.pending_targets(target_store())
         if info is None:
-            return None, {}
+            return None, dict.fromkeys(sorted(pending), 'clear_pending')
         alive = running() and active_supervisor(info)
         session = Path(info['session_dir'])
         run_id = info['run_id']
         stopping = bridge_group.stop_requested(session, run_id)
         now = elapsed_time()
-        states = {udid: bridge_group.target_state(directory, run_id, alive, stopping, now)
-                  for udid, directory in bridge_group.target_sessions(info).items()}
+        states = dict.fromkeys(sorted(pending), 'clear_pending')
+        for udid, directory in bridge_group.target_sessions(info).items():
+            key = bridge_group.target_key(udid)
+            clear_pending = key in pending if info.get('clear_tracking') is True or key in pending else None
+            states[key] = bridge_group.target_state(directory, run_id, alive, stopping, now, clear_pending)
     return run_id if alive else None, states
 
 
@@ -389,15 +426,27 @@ async def publish_status(view, key):
 
 def status():
     from bridge_status import make_status, brief
-    info=current()
+    with selection_lock(read_only=True):
+        info = current()
+        locked = running()
+        alive = bool(info and locked and active_supervisor(info))
+        pending = bridge_group.pending_targets(target_store())
+        if not alive:
+            pending.update(legacy_pending_targets(info))
+    busy = locked and not alive
+    if busy:
+        print('桥接环境正被占用，请稍后重试。', file=sys.stderr)
     now=elapsed_time()
     if info is None:
         info={'run_id':None,'mode':'none','transport':'none'}
         view=make_status(info,{},None,phase='not_started',issue='none',now=now,utc_ms=int(time.time()*1000))
+        if pending:
+            view['clear_pending'] = True
+            view['issue'] = 'clear_unconfirmed'
         print('桥接：未启动')
         print(brief(view))
     else:
-        alive=running(); session=Path(info['session_dir'])
+        session=Path(info['session_dir'])
         state=bridge_group.combined_worker(info, now)
         fix=read_json(session/'fix.json')
         marker=read_json(session/'final.status.json') if not alive else None
@@ -410,28 +459,45 @@ def status():
             phase = 'stopping' if bridge_group.stop_requested(session, info['run_id']) else 'connecting'
             issue = 'none'
         elif valid_marker: phase,issue=marker['phase'],marker['issue']
-        else: phase,issue='unknown','clear_unconfirmed'; state={}; fix=None
+        else: phase,issue='unknown','bridge_error' if info.get('clear_tracking') is True else 'clear_unconfirmed'; state={}; fix=None
         view=make_status(info,state,fix,phase=phase,issue=issue,now=now,utc_ms=int(time.time()*1000))
         if valid_marker:
             view['clear_pending'] = marker['clear_pending']
+            view['issue'] = marker['issue']
             link_test = stored_link_test(info, marker)
             if link_test is not None:
                 view['link_test'] = link_test
+        current_targets = {bridge_group.target_key(udid) for udid in bridge_group.target_sessions(info)}
+        if pending & current_targets:
+            view['clear_pending'] = True
+            if not alive:
+                view['issue'] = 'clear_unconfirmed'
+        elif not alive and info.get('clear_tracking') is True:
+            view['clear_pending'] = False
+            if view['issue'] == 'clear_unconfirmed':
+                view['issue'] = 'bridge_error'
         mode={'gps':'真实 GPS','hybrid':'混合定位','fusion':'系统融合定位','test':'模拟轨迹'}.get(info['mode'],'未知')
         bridge='运行中' if alive else '已停止' if valid_marker and phase=='stopped' else '异常' if valid_marker else '状态未知'
         print(f"桥接：{bridge}；模式：{mode}；连接：{info['transport'].upper()}")
         print(brief(view))
         log = session if len(bridge_group.target_sessions(info)) > 1 else session / 'worker.log'
         print(f"清除：{ '待确认' if view['clear_pending'] is True else '无待清除' if view['clear_pending'] is False else '未知' }；日志：{log}")
+        if pending - current_targets:
+            print('另有历史目标设备的模拟位置待确认清除。')
     try: key=fusion_key(read_json(TASK/'source-config.json'))
-    except ValueError: return
+    except ValueError: return int(busy)
     asyncio.run(publish_status(view,key))
+    return int(busy)
 
 
 def stop(udids=None):
     with selection_lock():
         info = current()
-        alive = running()
+        locked = running()
+        alive = bool(info and locked and active_supervisor(info))
+        if locked and not alive:
+            print('桥接环境正被占用，请稍后重试。', file=sys.stderr)
+            return 1
         if not info:
             print('服务未运行；如上次异常退出，请检查清除状态。')
             return 1 if udids else 0
@@ -452,8 +518,9 @@ def stop(udids=None):
             for directory in sessions.values())
     # A last-target stop also waits for collector and wake-lock cleanup.
     for _ in range(500):
-        same_run = (current() or {}).get('run_id') == run_id
-        alive = same_run and running()
+        current_info = current()
+        same_run = current_info is not None and current_info['run_id'] == run_id
+        alive = same_run and running() and active_supervisor(current_info)
         markers = [bridge_group.run_record(directory / 'final.status.json', run_id)
                    for directory in selected]
         if not alive or (all(markers) and not wait_for_run):
@@ -491,11 +558,11 @@ def prepare_replacement(run_id):
             info = replacement_run(run_id)
             session = Path(info['session_dir'])
             alive = running()
-            if alive and not requested and not active_supervisor(info):
+            if alive and not active_supervisor(info):
                 # The old supervisor might have exited between the two probes.
                 alive = running()
                 if alive:
-                    raise ValueError('无法确认当前桥接进程，无法开始链路测试。')
+                    raise ValueError('桥接环境正被占用，请稍后重新选择测试设备。')
             if not alive:
                 directories = {session, *bridge_group.target_sessions(info).values()}
                 for directory in directories:
@@ -687,12 +754,17 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
     last_revocation = None
     current_source = None
     current_token = None
+    published = {}
+    active_session = None
+    native_sequence = -1
+    measured_sources = ('gps', 'fused', 'network')
     def revoke(reason):
         nonlocal last_revocation, current_source, current_token
         # Retain one tombstone until a new sample is accepted; never extend its age.
         if last_revocation != reason:
             atomic_json(session / 'fix.json', {'run_id':run_id, 'unavailable':True, 'reason':reason})
             last_revocation = reason
+        if current_source is not None: published.pop(current_source, None)
         current_source = None
         current_token = None
     while not done.is_set():
@@ -704,6 +776,16 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
             if isinstance(raw.get('sample'), dict) and raw['sample'].get('source') == 'inertial': poll_interval = .1
             now = elapsed_time()
             fix, token = client.parse_snapshot(raw, run_id, sequence + 1, now, now - started)
+            session_id = raw.get('session_id')
+            if active_session != session_id:
+                published.clear()
+                native_sequence = -1
+            active_session = session_id
+            native_token = token
+            native_sequence_newer = (isinstance(native_token, tuple) and len(native_token) == 2
+                                     and native_token[0] == session_id
+                                     and type(native_token[1]) is int and native_token[1] > native_sequence)
+            if native_sequence_newer: native_sequence = native_token[1]
             stamp = raw['sample']['elapsed_realtime_nanos'] if fix is not None else None
             # Native measured fixes keep their priority. A fresh external
             # measurement can cover gaps before resorting to dead reckoning.
@@ -732,18 +814,34 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
             if fix is None:
                 record['helper_error'] = 'no_fresh_sample' if raw.get('running') else 'stopped'
                 revoke(record['helper_error'])
-            elif token not in seen and order.accept(fix['source'], stamp):
-                sequence += 1
-                seen.add(token)
-                recent.append(token)
-                if len(recent) > 256: seen.discard(recent.popleft())
-                atomic_json(session / 'fix.json', fix)
-                last_revocation = None
-                current_source = fix['source']
-                current_token = token
-            elif current_source != fix['source']:
-                # A superseded or withdrawn sample cannot restore forwarding.
-                revoke('no_fresh_sample')
+            else:
+                source = fix['source']
+                accepted = token not in seen and order.accept(source, stamp)
+                if (not accepted and source in measured_sources and source in published
+                        and current_source is not None and current_source != source
+                        and token == native_token and native_sequence_newer and token not in seen):
+                    old_stamp, old_fix = published[source]
+                    age_limit = 5000 if source == 'fused' else 10000
+                    matches = all(fix.get(k) == old_fix.get(k) for k in
+                                  ('latitude', 'longitude', 'accuracy_m'))
+                    if (stamp == old_stamp and matches and now >= old_fix['received_monotonic']
+                            and old_fix['age_at_receive_ms'] + (now-old_fix['received_monotonic'])*1000 <= age_limit):
+                        fix = old_fix.copy()
+                        fix['sequence'] = sequence + 1
+                        accepted = True
+                if accepted:
+                    sequence += 1
+                    seen.add(token)
+                    recent.append(token)
+                    if len(recent) > 256: seen.discard(recent.popleft())
+                    atomic_json(session / 'fix.json', fix)
+                    last_revocation = None
+                    current_source, current_token = source, token
+                    if source in measured_sources:
+                        published[source] = (stamp, fix.copy())
+                elif current_source != source:
+                    # A superseded or withdrawn sample cannot restore forwarding.
+                    revoke('no_fresh_sample')
             # Never refresh received time or sample age when polling the same sample.
         except (OSError, ValueError) as exc:
             issue = str(exc)
@@ -756,7 +854,9 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
 
 async def supervise(args, info):
     session = Path(info['session_dir']); run_id = info['run_id']; done = asyncio.Event()
-    multiple = len(bridge_group.target_sessions(info)) > 1
+    target_sessions = bridge_group.target_sessions(info)
+    multiple = len(target_sessions) > 1
+    tracked = target_store() if info.get('clear_tracking') is True else None
     nemo = args.mode == 'test' and getattr(args, 'route', None) == 'nemo'
     route_outcome = link_test = None
     transport = args.transport
@@ -781,7 +881,8 @@ async def supervise(args, info):
         view=make_status(info,state,fix,phase=status_phase,issue=status_issue,
                          now=now,utc_ms=int(time.time()*1000))
         if status_phase in ('stopped','error') and final_pending is not None:
-            view['clear_pending']=final_pending
+            view['clear_pending'] = final_pending
+            view['issue'] = status_issue
         if link_test is not None:
             view['link_test'] = link_test
         return view
@@ -796,7 +897,8 @@ async def supervise(args, info):
             except asyncio.TimeoutError: pass
     broadcaster = asyncio.create_task(status_loop()) if status_key else None
     final_phase = 'stopped'
-    sock = APP / 'usbmuxd.sock'; pidfile = APP / 'usbmuxd.pid'
+    sock = session / 'mux.sock'
+    usb_lease = None
     def set_state(message):
         atomic_json(session / 'supervisor.state.json', {'run_id':run_id, 'message':message, 'updated_monotonic':elapsed_time()})
         print(message, flush=True)
@@ -820,24 +922,98 @@ async def supervise(args, info):
         collector = None
 
     async def close_usb():
-        nonlocal usb
-        # The callback may create its pidfile just as a stop arrives. It is safe to
-        # use only this run's pidfile: stale files were removed before launch.
-        if usb is None:
-            return
-        if usb.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                usb.terminate()
-            try: await asyncio.wait_for(usb.wait(), 5)
-            except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError): usb.kill()
-                await usb.wait()
-        if pidfile.exists():
+        nonlocal usb, usb_lease
+        if usb_lease is not None:
+            usb_lease.close()
+            usb_lease = None
+        if usb is not None and usb.returncode is None:
             try:
-                code, _, _ = await bounded('usbmuxd', '-X', '-P', str(pidfile), timeout=5)
-                if code: set_state('USB 服务停止失败，请检查。')
-            except (OSError, asyncio.TimeoutError): set_state('USB 服务停止失败，请检查。')
+                await asyncio.wait_for(usb.wait(), 2)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    usb.terminate()
+                try: await asyncio.wait_for(usb.wait(), 5)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError): usb.kill()
+                    await usb.wait()
         usb = None
+
+    async def open_usb(devices):
+        nonlocal usb, usb_lease, status_issue
+        prepare_socket(sock)
+        async def list_usb(timeout=15):
+            code, out, _ = await bounded('termux-usb', '-l', timeout=timeout)
+            try: devices = json.loads(out)
+            except (ValueError, UnicodeError): raise RuntimeError('无法读取 USB 设备列表。') from None
+            if code or not isinstance(devices, list): raise RuntimeError('无法读取 USB 设备列表。')
+            return devices
+        if devices is None: devices = await list_usb()
+        if not devices and status_key:
+            import bridge_usb
+            status_issue = 'usb_role'; status_wakeup.set()
+            set_state('正在检查 USB 控制权；请保持目标设备连接。')
+            try:
+                role = await bridge_usb.request(status_key, stop_requested=stopped)
+            except (OSError, ValueError, asyncio.TimeoutError):
+                status_issue = 'usb_role_failed'
+                raise RuntimeError('无法检查 USB 控制权；请打开定位助手并检查连接。') from None
+            atomic_json(session / 'usb-role.json', role)
+            if role['result'] != 'host' or role['data_role'] != 'host':
+                status_issue = 'usb_permission' if role['result'] == 'permission_required' else 'usb_role_failed'
+                if role['result'] == 'permission_required':
+                    raise RuntimeError('USB 自动纠正未授权；需由电脑一次性授予定位助手 DUMP 权限，或在 USB 设置中手动选择本机控制。')
+                raise RuntimeError('无法切换 USB 控制权；请检查数据线、OTG 和系统 USB 设置。')
+            set_state('USB 主机角色已就绪；正在等待设备识别。')
+            end = asyncio.get_running_loop().time() + 5
+            while not devices and asyncio.get_running_loop().time() < end:
+                if stopped(): raise InterruptedError('已停止')
+                remaining = end - asyncio.get_running_loop().time()
+                try: devices = await list_usb(timeout=max(.01, remaining))
+                except asyncio.TimeoutError: break
+                if not devices: await asyncio.sleep(min(.2, max(0, end - asyncio.get_running_loop().time())))
+        if stopped(): raise InterruptedError('已停止')
+        if len(devices) != 1 or not isinstance(devices[0], str) or not re.fullmatch(r'/dev/bus/usb/\d+/\d+', devices[0]):
+            status_issue = 'usb_missing'
+            raise RuntimeError('未找到唯一 USB 设备；请连接目标设备，设置 USB 控制权为本机并打开 OTG。')
+        status_issue = 'waiting_usb'; status_wakeup.set()
+        set_state('等待 USB 授权；如设备忙，请关闭文件或照片传输。')
+        usb_log = APP / 'usbmuxd.log'
+        usb_log_start = usb_log_position(usb_log)
+        # The callback may be delivered after a USB permission prompt outlives this attempt.
+        # Its unique path identifies the lease and socket even if a new run has started.
+        callback = session / 'open-usb'
+        shutil.copyfile(Path(__file__).with_name('bridge-usb-daemon.sh'), callback)
+        callback.chmod(0o700)
+        usb_lease = (session / 'usb.lock').open('a+')
+        fcntl.flock(usb_lease, fcntl.LOCK_EX)
+        usb = await asyncio.create_subprocess_exec('termux-usb', '-r', '-E', '-e', str(callback), devices[0],
+                                                  stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        for _ in range(600):
+            if stopped(): raise InterruptedError('已停止')
+            if sock.is_socket():
+                break
+            if usb_exited_with_error(usb.returncode): raise RuntimeError('USB 授权或服务启动失败；如设备忙请关闭文件或照片传输。')
+            await asyncio.sleep(.1)
+        else: raise RuntimeError('USB 服务等待超时，请检查授权与 USB 控制权。')
+        # Socket creation alone does not mean the device interface was claimed.
+        # Let configuration fallback complete before classifying a busy failure.
+        settle_end = asyncio.get_running_loop().time() + 1
+        while asyncio.get_running_loop().time() < settle_end:
+            if stopped(): raise InterruptedError('已停止')
+            await asyncio.sleep(min(.1, max(0, settle_end - asyncio.get_running_loop().time())))
+        if usb_log_busy(usb_current_log(usb_log, usb_log_start)):
+            status_issue = 'usb_busy'; status_wakeup.set()
+            raise RuntimeError('USB 接口被占用；请关闭手机上的文件或照片传输后重试。')
+        status_issue = 'none'; status_wakeup.set()
+        bind = ['--bind', f'{sock}:/mnt/usbmuxd']
+        env = ['USBMUXD_SOCKET_ADDRESS=/mnt/usbmuxd']
+        if auto_transport:
+            code, _, _ = await bounded(*worker_launcher(bind, env),
+                                       '--probe-usb', '--identifier', args.udid, timeout=8)
+            if stopped(): raise InterruptedError('已停止')
+            if code:
+                raise RuntimeError('USB 未识别出所选设备。')
+        return bind, env
 
     for sig in (signal.SIGTERM, signal.SIGINT): loop.add_signal_handler(sig, request_stop)
     try:
@@ -869,80 +1045,20 @@ async def supervise(args, info):
             status_issue = 'none'; status_wakeup.set()
             if transport == 'wifi': set_state('未识别到 目标设备 USB 设备；正在通过 Wi-Fi 连接。')
         if transport == 'usb':
-            prepare_socket(sock)
-            async def list_usb(timeout=15):
-                code, out, _ = await bounded('termux-usb', '-l', timeout=timeout)
-                try: devices = json.loads(out)
-                except (ValueError, UnicodeError): raise RuntimeError('无法读取 USB 设备列表。') from None
-                if code or not isinstance(devices, list): raise RuntimeError('无法读取 USB 设备列表。')
-                return devices
-            if devices is None: devices = await list_usb()
-            if not devices and status_key:
-                import bridge_usb
-                status_issue = 'usb_role'; status_wakeup.set()
-                set_state('正在检查 USB 控制权；请保持目标设备连接。')
-                try:
-                    role = await bridge_usb.request(status_key, stop_requested=stopped)
-                except (OSError, ValueError, asyncio.TimeoutError):
-                    status_issue = 'usb_role_failed'
-                    raise RuntimeError('无法检查 USB 控制权；请打开定位助手并检查连接。') from None
-                atomic_json(session / 'usb-role.json', role)
-                if role['result'] != 'host' or role['data_role'] != 'host':
-                    status_issue = 'usb_permission' if role['result'] == 'permission_required' else 'usb_role_failed'
-                    if role['result'] == 'permission_required':
-                        raise RuntimeError('USB 自动纠正未授权；需由电脑一次性授予定位助手 DUMP 权限，或在 USB 设置中手动选择本机控制。')
-                    raise RuntimeError('无法切换 USB 控制权；请检查数据线、OTG 和系统 USB 设置。')
-                set_state('USB 主机角色已就绪；正在等待设备识别。')
-                end = asyncio.get_running_loop().time() + 5
-                while not devices and asyncio.get_running_loop().time() < end:
-                    if stopped(): raise InterruptedError('已停止')
-                    remaining = end - asyncio.get_running_loop().time()
-                    try: devices = await list_usb(timeout=max(.01, remaining))
-                    except asyncio.TimeoutError: break
-                    if not devices: await asyncio.sleep(min(.2, max(0, end - asyncio.get_running_loop().time())))
-            if stopped(): raise InterruptedError('已停止')
-            if len(devices) != 1 or not isinstance(devices[0], str) or not re.fullmatch(r'/dev/bus/usb/\d+/\d+', devices[0]):
-                status_issue = 'usb_missing'
-                raise RuntimeError('未找到唯一 USB 设备；请连接目标设备，设置 USB 控制权为本机并打开 OTG。')
-            # Remove only an old pidfile after confirming there is no live service socket.
-            with contextlib.suppress(FileNotFoundError): pidfile.unlink()
-            status_issue = 'waiting_usb'; status_wakeup.set()
-            set_state('等待 USB 授权；如设备忙，请关闭文件或照片传输。')
-            usb_log = APP / 'usbmuxd.log'
-            usb_log_start = usb_log_position(usb_log)
-            usb = await asyncio.create_subprocess_exec('termux-usb', '-r', '-E', '-e', str(TASK / 'bridge-usb-daemon.sh'), devices[0], stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            for _ in range(600):
+            try:
+                bind, env = await open_usb(devices)
+            except InterruptedError:
+                raise
+            except (RuntimeError, OSError) as exc:
+                if not auto_transport or status_issue in ('usb_missing', 'usb_busy'):
+                    raise
+                await close_usb()
                 if stopped(): raise InterruptedError('已停止')
-                if sock.is_socket():
-                    break
-                if usb_exited_with_error(usb.returncode): raise RuntimeError('USB 授权或服务启动失败；如设备忙请关闭文件或照片传输。')
-                await asyncio.sleep(.1)
-            else: raise RuntimeError('USB 服务等待超时，请检查授权与 USB 控制权。')
-            # Socket creation alone does not mean the device interface was claimed.
-            # Let configuration fallback complete before classifying a busy failure.
-            settle_end = asyncio.get_running_loop().time() + 1
-            while asyncio.get_running_loop().time() < settle_end:
-                if stopped(): raise InterruptedError('已停止')
-                await asyncio.sleep(min(.1, max(0, settle_end - asyncio.get_running_loop().time())))
-            if usb_log_busy(usb_current_log(usb_log, usb_log_start)):
-                status_issue = 'usb_busy'; status_wakeup.set()
-                raise RuntimeError('USB 接口被占用；请关闭手机上的文件或照片传输后重试。')
-            status_issue = 'none'; status_wakeup.set()
-            bind = ['--bind', f'{sock}:/mnt/usbmuxd']
-            env = ['USBMUXD_SOCKET_ADDRESS=/mnt/usbmuxd']
-            if auto_transport:
-                try:
-                    code, _, _ = await bounded(*worker_launcher(bind, env),
-                                               '--probe-usb', '--identifier', args.udid, timeout=8)
-                except (OSError, asyncio.TimeoutError):
-                    code = 1
-                if stopped(): raise InterruptedError('已停止')
-                if code:
-                    await close_usb()
-                    transport, bind, env = 'wifi', [], []
-                    info['transport'] = transport
-                    atomic_json(APP / 'current.json', info)
-                    set_state('USB 未识别出所选设备；正在通过 Wi-Fi 连接所选设备。')
+                transport = 'wifi'
+                info['transport'] = transport
+                atomic_json(APP / 'current.json', info)
+                status_issue = 'none'; status_wakeup.set()
+                set_state(f'{exc} 正在通过 Wi-Fi 连接所选设备。')
         if args.mode == 'fusion':
             import bridge_fusion
             helper_deadline = helper_start_deadline()
@@ -980,20 +1096,20 @@ async def supervise(args, info):
         async def start_worker(udid, directory):
             guest_directory = guest_session + '/' + directory.name if multiple else guest_session
             options = ['--identifier', udid, '--transport', transport, '--session-dir', guest_directory,
-                       '--run-id', run_id, '--mode', args.mode]
+                       '--run-id', run_id, '--mode', args.mode,
+                       '--supervisor-lock', guest_session + '/supervisor.lock',
+                       '--target-dir', '/mnt/lb/service/target-clear']
             if multiple:
                 options.extend(['--fix-file', guest_session + '/fix.json'])
-            if multiple or nemo:
-                options.extend(['--supervisor-lock', guest_session + '/supervisor.lock'])
             log_path = directory / 'worker.log'
             fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, 'ab') as log:
                 return await asyncio.create_subprocess_exec(*cmd, *options, stdout=log, stderr=log,
-                                                            start_new_session=multiple)
+                                                            start_new_session=True)
 
         status_issue = 'none'; status_wakeup.set()
         if multiple:
-            group = asyncio.create_task(bridge_group.serve_group(info, start_worker))
+            group = asyncio.create_task(bridge_group.serve_group(info, start_worker, tracked))
         else:
             worker = await start_worker(args.udid, session)
         print(f'工作日志：{session if multiple else session / "worker.log"}', flush=True)
@@ -1034,15 +1150,6 @@ async def supervise(args, info):
             set_state(f'工作进程退出，代码 {worker.returncode}；请检查清除状态。')
         else:
             set_state('正在停止并清除模拟位置。')
-            try: await asyncio.wait_for(worker.wait(), 35)
-            except asyncio.TimeoutError:
-                final_phase = 'error'; status_issue = 'clear_unconfirmed'
-                set_state('清理超时，清除状态未知；正在结束工作进程。')
-                worker.terminate()
-                try: await asyncio.wait_for(worker.wait(), 10)
-                except asyncio.TimeoutError:
-                    worker.kill(); await worker.wait()
-                set_state('工作进程被强制结束；清除状态未知，请在目标设备上检查。')
     except (OSError, ValueError, RuntimeError, asyncio.TimeoutError, InterruptedError) as exc:
         if not isinstance(exc, InterruptedError):
             final_phase = 'error'
@@ -1062,23 +1169,20 @@ async def supervise(args, info):
                 if isinstance(results[0], BaseException):
                     final_phase, status_issue = 'error', 'bridge_error'
             else:
-                for directory in bridge_group.target_sessions(info).values():
+                for udid, directory in target_sessions.items():
+                    pending = tracked is not None and bridge_group.clear_pending(tracked, udid)
                     atomic_json(directory / 'final.status.json',
-                                {'run_id': run_id, 'phase': final_phase, 'issue': status_issue,
-                                 'clear_pending': False})
+                                {'run_id': run_id, 'phase': 'error' if pending else final_phase,
+                                 'issue': 'clear_unconfirmed' if pending else status_issue,
+                                 'clear_pending': pending})
             final_pending, group_issue = bridge_group.group_final(info)
             if group_issue != 'none' and (status_issue == 'none' or final_pending):
                 final_phase, status_issue = 'error', group_issue
         if worker and worker.returncode is None:
-            # Covers unexpected supervisor errors, too; never leave an unsupervised injector.
-            atomic_json(session / 'stop.json', {'run_id':run_id})
-            try: await asyncio.wait_for(worker.wait(), 35)
-            except asyncio.TimeoutError:
-                final_phase = 'error'; status_issue = 'clear_unconfirmed'
-                set_state('清理超时，清除状态未知。')
-                worker.terminate()
-                try: await asyncio.wait_for(worker.wait(), 10)
-                except asyncio.TimeoutError: worker.kill(); await worker.wait()
+            request_stop()
+            if not await bridge_group.finish_worker(worker):
+                final_phase = 'error'; status_issue = 'worker_error'
+                set_state('清理超时，已结束工作进程。')
         await close_usb()
         if helper_deadline is not None:
             # Unactivated launch expires on Android's boot clock, even if its
@@ -1095,19 +1199,23 @@ async def supervise(args, info):
                 else: set_state('启动期限已过；若助手仍运行，请在助手或通知中点停止。')
         try: await bounded('termux-wake-unlock', timeout=5)
         except (OSError, asyncio.TimeoutError): pass
-        if worker is not None:
-            final_state = normalize_final_worker_state(run_id, read_json(session / 'worker.state.json'))
-            if final_state.get('clear_pending') is not False:
+        if not multiple:
+            if tracked is not None:
+                final_pending = bridge_group.clear_pending(tracked, args.udid)
+            elif worker is None:
+                final_pending = False
+            else:
+                final_state = normalize_final_worker_state(run_id, read_json(session / 'worker.state.json'))
+                final_pending = final_state.get('clear_pending') is not False
+            if final_pending:
                 final_phase = 'error'; status_issue = 'clear_unconfirmed'
-            elif worker.returncode != 0:
+            elif worker is not None and worker.returncode != 0:
                 final_phase = 'error'; status_issue = 'worker_error'
         done.set()
         if broadcaster:
             broadcaster.cancel()
             await asyncio.gather(broadcaster, return_exceptions=True)
         status_phase = final_phase
-        if not multiple:
-            final_pending = False if worker is None else final_state.get('clear_pending') is not False
         status_issue = status_issue if status_issue in ('none','worker_error','clear_unconfirmed','bridge_error','usb_missing','usb_role_failed','usb_permission','usb_busy') else 'none'
         final = {'run_id': run_id, 'phase': final_phase, 'issue': status_issue, 'clear_pending': final_pending}
         if nemo:
@@ -1143,7 +1251,7 @@ def main():
     stop_command.add_argument('--udid', action='append', help='只停止指定目标；省略则停止全部')
     sub.add_parser('status')
     args = parser.parse_args()
-    if args.command == 'status': status(); return
+    if args.command == 'status': return status()
     if args.command == 'stop':
         try:
             ids = selected_udids(args.udid) if args.udid else None
@@ -1195,6 +1303,9 @@ def main():
                 if args.replace_run:
                     return replacement_error('桥接环境正被占用；请重新选择测试设备。')
                 old = current() or {}
+                if not old or not active_supervisor(old):
+                    print('桥接环境正被占用，请稍后重试。', file=sys.stderr)
+                    return 1
                 if (old.get('mode') == args.mode and old.get('requested_transport', old.get('transport')) == args.transport
                         and set(old.get('udids', [])) == set(ids) and old.get('route') == args.route):
                     print('相同模式和目标已运行。')
@@ -1203,6 +1314,8 @@ def main():
                 print(message)
                 print(message, file=sys.stderr)
                 return 1
+            target_store().mkdir(mode=0o700, exist_ok=True)
+            preserve_legacy_cleanup(current())
             run_id = 'run-' + uuid.uuid4().hex
             session = APP / run_id
             session.mkdir(mode=0o700)
@@ -1210,7 +1323,7 @@ def main():
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             info = {'run_id': run_id, 'session_dir': str(session), 'pid': os.getpid(), 'mode': args.mode,
                     'transport': 'none' if args.transport == 'auto' else args.transport,
-                    'requested_transport': args.transport, 'udids': ids}
+                    'requested_transport': args.transport, 'udids': ids, 'clear_tracking': True}
             if args.route:
                 info['route'] = args.route
             for directory in bridge_group.target_sessions(info).values():

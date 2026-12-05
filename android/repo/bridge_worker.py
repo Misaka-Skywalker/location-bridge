@@ -14,6 +14,7 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 
+from bridge_group import clear_pending, target_key, write_clear_pending
 from bridge_targets import canonical_udid, guest_target_id
 
 MAX_AGE = 10.0
@@ -117,10 +118,10 @@ def atomic_json(path, data):
 
 
 class Status:
-    def __init__(self, directory, run_id):
+    def __init__(self, directory, run_id, pending=True):
         self.path = directory / 'worker.state.json'
         self.data = dict(run_id=run_id, state='waiting', updated_monotonic=0, connected=False,
-                         last_sequence=None, last_source=None, last_accuracy_m=None, last_accuracy_kind=None, last_prediction_age_ms=None, clear_pending=True, last_error=None)
+                         last_sequence=None, last_source=None, last_accuracy_m=None, last_accuracy_kind=None, last_prediction_age_ms=None, clear_pending=pending, last_error=None)
         self._last_write = float('-inf')
         self.write()
 
@@ -155,6 +156,38 @@ async def usb_target(identifier):
 
 
 async def run_worker(args):
+    directory = args.session_dir
+    target_dir = args.target_dir
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+
+    def stopping():
+        request = read_json(directory / 'stop.json')
+        return (stop.is_set() or isinstance(request, dict) and request.get('run_id') == args.run_id
+                or not supervisor_active(args.supervisor_lock))
+
+    try:
+        with (target_dir / (target_key(args.identifier) + '.lock')).open('a+') as ownership:
+            while not stopping():
+                try:
+                    fcntl.flock(ownership, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    await asyncio.sleep(.25)
+                else:
+                    status = Status(directory, args.run_id, clear_pending(target_dir, args.identifier))
+                    await work_session(args, status, stop, stopping)
+                    return
+        pending = clear_pending(target_dir, args.identifier)
+        Status(directory, args.run_id, pending).write(
+            state='error' if pending else 'stopped', last_error='ClearUnconfirmed' if pending else None)
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.remove_signal_handler(sig)
+
+
+async def work_session(args, status, stop, stopping):
     from pymobiledevice3.lockdown import create_using_usbmux
     from pymobiledevice3.remote import userspace_tunnel
     from pymobiledevice3.remote.tunnel_service import CoreDeviceTunnelProxy, get_remote_pairing_tunnel_services
@@ -163,20 +196,10 @@ async def run_worker(args):
 
     directory = args.session_dir
     fix_file = getattr(args, 'fix_file', None) or directory / 'fix.json'
-    lease = getattr(args, 'supervisor_lock', None)
     canonical = canonical_udid(args.identifier)
-    status = Status(directory, args.run_id)
-    stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
     initial_provider = userspace_tunnel._create_no_root_tunnel_provider
     backoff = 2
-
-    def stopping():
-        request = read_json(directory / 'stop.json')
-        return (stop.is_set() or isinstance(request, dict) and request.get('run_id') == args.run_id
-                or lease is not None and not supervisor_active(lease))
 
     class StopRequested(Exception):
         pass
@@ -186,11 +209,11 @@ async def run_worker(args):
         deadline = loop.time() + timeout
         try:
             while True:
+                if stopping():
+                    raise StopRequested()
                 done, _ = await asyncio.wait({task}, timeout=min(0.25, max(0, deadline - loop.time())))
                 if task in done:
                     return await task
-                if stopping():
-                    raise StopRequested()
                 if loop.time() >= deadline:
                     raise TimeoutError()
         finally:
@@ -247,11 +270,15 @@ async def run_worker(args):
             logging.warning('%s failed: %s', name, type(exc).__name__)
             return False
 
+    def set_pending(pending, **changes):
+        if pending != status.data['clear_pending']:
+            write_clear_pending(args.target_dir, args.identifier, pending)
+        status.write(clear_pending=pending, **changes)
+
     async def clear(location):
-        status.write(clear_pending=True)
         await bounded(location.clear(), 5)
         await asyncio.sleep(0.5)
-        status.write(clear_pending=False)
+        set_pending(False)
 
     try:
         while not stopping():
@@ -271,9 +298,9 @@ async def run_worker(args):
                 await interruptible(dvt.__aenter__(), 15)
                 location = LocationSimulation(dvt)
                 await interruptible(location.__aenter__(), 15)
-                status.write(connected=True, state='waiting')
                 # Clear first even if the previous process/transport died unexpectedly.
                 await clear(location)
+                status.write(connected=True, state='waiting')
                 applied_sequence = None
                 while not stopping():
                     if not userspace_tunnel.USERSPACE_ACTIVE:
@@ -288,7 +315,7 @@ async def run_worker(args):
                         seq, lat, lon = fix
                         if applied_sequence is None or seq > applied_sequence:
                             # Durable write precedes any call which might inject a position.
-                            status.write(clear_pending=True, state='running', last_error=None)
+                            set_pending(True, state='running', last_error=None)
                             if validate_fix(raw_fix, args.run_id, args.mode, elapsed_time()) is None:
                                 await clear(location)
                                 status.write(state='stale')
@@ -342,7 +369,6 @@ async def run_worker(args):
                     except Exception as exc:
                         first_error = first_error or type(exc).__name__
                         logging.warning('clear failed: %s', type(exc).__name__)
-                        status.write(clear_pending=True)
                     if not await cleanup_step('location close', location.__aexit__(None, None, None)):
                         first_error = first_error or 'LocationCloseError'
                 if dvt is not None and not await cleanup_step('DVT close', dvt.__aexit__(None, None, None)):
@@ -365,8 +391,6 @@ async def run_worker(args):
                      last_error='ClearUnconfirmed' if pending else status.data['last_error'])
     finally:
         userspace_tunnel._create_no_root_tunnel_provider = initial_provider
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.remove_signal_handler(sig)
 
 
 def main():
@@ -377,6 +401,7 @@ def main():
     parser.add_argument('--session-dir', type=Path)
     parser.add_argument('--fix-file', type=Path)
     parser.add_argument('--supervisor-lock', type=Path)
+    parser.add_argument('--target-dir', type=Path)
     parser.add_argument('--run-id')
     parser.add_argument('--mode', choices=('gps', 'test', 'hybrid', 'fusion'))
     args = parser.parse_args()
@@ -392,6 +417,8 @@ def main():
         parser.error('transport, run-id and mode are required; run-id must be at most 128 characters')
     if args.session_dir is None or not args.session_dir.is_dir():
         parser.error('session-dir must already exist')
+    if args.supervisor_lock is None or args.target_dir is None or not args.target_dir.is_dir():
+        parser.error('supervisor-lock and an existing target-dir are required')
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     if args.transport == 'wifi' and sys.platform == 'linux':
         import bridge_discovery

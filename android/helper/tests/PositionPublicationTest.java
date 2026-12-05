@@ -28,6 +28,18 @@ public final class PositionPublicationTest {
         check(publication.select(returned,null,t+3*S).measured==returned,"newer GNSS takes over");
         check(publication.select(null,prediction,t+3*S)==null,"expired prediction rejected defensively");
         check(publication.select(returned,null,t+14*S)==null,"stale raw rejected defensively");
+        PositionPublication fallback=new PositionPublication();
+        Selector.Fix original=fix(t);
+        Selector.Fix fused=new Selector.Fix("fused",30,104,5,t+S,false,1001,2);
+        Selector.Fix fused2=new Selector.Fix("fused",30,104,5,t+2*S,false,1002,3);
+        PositionPublication.Output prior=fallback.select(original,null,t);
+        fallback.select(fused,null,t+S);
+        PositionPublication.Output current=fallback.select(fused2,null,t+2*S);
+        PositionPublication.Output restored=fallback.select(original,null,t+3*S);
+        check(restored!=null && restored.measured==original && restored.elapsed==prior.elapsed
+                && restored.sequence>current.sequence,"fresh previously published GPS can replace withdrawn fused");
+        check(fallback.select(null,null,t+4*S)==null,"withdraw all");
+        check(fallback.select(original,null,t+4*S)==null,"withdrawn source cannot return");
         System.out.println("PositionPublication tests passed");
     }
 }

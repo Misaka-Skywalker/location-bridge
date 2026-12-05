@@ -10,6 +10,7 @@ import plistlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -117,7 +118,7 @@ def guest_confirmation(step, udid, *, status_on_failure, binds=(), variables=())
     result = run(*guest('env', *variables, GUEST_PYTHON, GUEST_SETUP, step, udid, binds=binds),
                  timeout=80, capture=True)
     if result.returncode:
-        if result.returncode in {22, 23, 24, 25, 26, 27, 29}:
+        if result.returncode in {22, 23, 24, 25, 26, 27, 29, 30}:
             raise SetupError(result.returncode)
         raise SetupError(status_on_failure)
     try:
@@ -257,10 +258,24 @@ def remote_metadata(path, value):
                 model=value.get('peer_model') or '')
 
 
+def existing_repair_path(records, expected):
+    matches = [path for path in records.glob('remote_*.plist')
+               if same_udid(path.stem.removeprefix('remote_'), expected)]
+    if len(matches) != 1 or not stat.S_ISREG(matches[0].lstat().st_mode):
+        raise SetupError(30)
+    return matches[0]
+
+
 def wifi_guest(step, expected):
     from pymobiledevice3.common import get_home_folder
 
     records = get_home_folder()
+    repair = step in ('wifi-repair-check', 'wifi-replace')
+    if repair and canonical_udid(expected) is None:
+        raise SetupError(23)
+    if step == 'wifi-repair-check':
+        existing_repair_path(records, expected)
+        return dict(id=expected)
     if step == 'wifi-existing':
         existing = matching_record(records, expected)
         if existing:
@@ -290,20 +305,31 @@ def wifi_guest(step, expected):
         raise SetupError(23) from None
     if host_id.version != 4:
         raise SetupError(23)
-    if matching_record(records, serial):
-        raise SetupError(29)
-    if any(same_udid(old.stem.removeprefix('remote_'), serial) for old in records.glob('remote_*.plist')):
-        raise SetupError(26)
+    if repair:
+        destination = existing_repair_path(records, expected)
+    else:
+        if matching_record(records, serial):
+            raise SetupError(29)
+        if any(same_udid(old.stem.removeprefix('remote_'), serial) for old in records.glob('remote_*.plist')):
+            raise SetupError(26)
+        destination = records / path.name
 
+    metadata = remote_metadata(destination, value)
     stream = tempfile.NamedTemporaryFile(dir=records, prefix='.setup-', delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
             plistlib.dump(value, stream)
-        os.link(temporary, records / path.name)
+            if repair:
+                stream.flush()
+                os.fsync(stream.fileno())
+        if repair:
+            os.replace(temporary, destination)
+        else:
+            os.link(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
-    return remote_metadata(path, value)
+    return metadata
 
 
 async def wifi_pair_host():
@@ -319,8 +345,8 @@ async def wifi_pair_host():
     )
 
 
-def wifi_pair(root, expected):
-    if expected:
+def wifi_pair(root, expected, *, repair=False):
+    if expected and not repair:
         try:
             return guest_confirmation('wifi-existing', expected, status_on_failure=22)
         except SetupError as error:
@@ -328,6 +354,8 @@ def wifi_pair(root, expected):
                 raise
     if not sys.stdout.isatty():
         raise SetupError(27)
+    if repair:
+        guest_confirmation('wifi-repair-check', expected, status_on_failure=26)
     with tempfile.TemporaryDirectory(prefix='.wifi-', dir=root) as tmp:
         # An existing legacy cache takes precedence over XDG in this guest library.
         (Path(tmp) / '.pymobiledevice3').mkdir(mode=0o700)
@@ -335,6 +363,9 @@ def wifi_pair(root, expected):
         command = guest('env', '-u', 'SUDO_USER', '-u', 'SUDO_UID', '-u', 'SUDO_GID',
                         f'HOME={GUEST_WIFI_HOME}', f'XDG_DATA_HOME={GUEST_WIFI_HOME}',
                         GUEST_PYTHON, GUEST_SETUP, 'wifi-pair-host', '', binds=binds)
+        if repair:
+            print(f'Repairing Wi-Fi pairing for the device with UDID ending in {expected[-8:]}.\n'
+                  'Enter the PIN on that device. The saved record is replaced after pairing succeeds.', flush=True)
         print(
             'Wi-Fi pairing requires iOS or iPadOS 27 or later.\n'
             'Enable Developer Mode in Settings > Privacy & Security and restart the device if prompted.\n'
@@ -354,7 +385,8 @@ def wifi_pair(root, expected):
                     displayed_pin = True
             if proc.wait() != 0 or not displayed_pin:
                 raise SetupError(26 if displayed_pin else 27)
-        return guest_confirmation('wifi-import', expected, status_on_failure=26, binds=binds)
+        step = 'wifi-replace' if repair else 'wifi-import'
+        return guest_confirmation(step, expected, status_on_failure=26, binds=binds)
 
 
 def main(action, expected):
@@ -367,7 +399,7 @@ def main(action, expected):
         except (PairingDialogResponsePendingError, PasswordRequiredError, UserDeniedPairingError, TimeoutError):
             raise SetupError(25) from None
         return
-    if action in ('wifi-existing', 'wifi-import'):
+    if action in ('wifi-existing', 'wifi-import', 'wifi-repair-check', 'wifi-replace'):
         print(json.dumps(wifi_guest(action, expected)))
         return
     if action == 'wifi-pair-host':
@@ -383,11 +415,18 @@ def main(action, expected):
         print('LB_SETUP_FINGERPRINT=' + fingerprint)
         return
 
+    if action == 'wifi_repair' and canonical_udid(expected) is None:
+        raise SetupError(23)
+
     from bridge_service import atomic_json
 
     if run('proot-distro', 'login', '--isolated', 'lb-python', '--', GUEST_PYTHON, '--version',
            timeout=15).returncode:
         raise SetupError(22)
+    if action == 'wifi_repair':
+        # Repair only the credential. Existing target metadata and defaults already describe this device.
+        wifi_pair(root, expected, repair=True)
+        return
     config = target_config(root)
     if action == 'usb_pair':
         confirmed = usb_pair(root, expected)
