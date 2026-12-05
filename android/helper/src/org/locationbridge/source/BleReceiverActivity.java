@@ -60,7 +60,7 @@ public final class BleReceiverActivity extends Activity {
             JSONObject selection=s.optJSONObject("selection");
             boolean manual=BleReceiverService.manualExcluded(BleReceiverActivity.this);
             useButton.setText(manual ? Language.tr("恢复使用 iPhone 定位") : Language.tr("手动拒选 iPhone 定位（保持连接）"));
-            String text = Language.tr("状态：") + stateLabel(s.optString("state", "stopped")) + Language.tr("\n连接：") + (s.optBoolean("connected") ? Language.tr("是") : Language.tr("否"))
+            String text = Language.tr("状态：") + stateLabel(s.optString("state", "stopped")) + Language.tr("\n已连接：") + (s.optBoolean("connected") ? Language.tr("是") : Language.tr("否"))
                     + Language.tr("\n定位使用：") + useReason(selection == null ? "waiting_position" : selection.optString("reason"))
                     + Language.tr("\n收到 TXT：") + s.optLong("txt_packets",0) + Language.tr(" 次")
                     + Language.tr("\n数据包：") + s.optLong("packets", 0) + Language.tr("\n最近特征：") + s.optString("last_characteristic", Language.tr("无")) + inventory(s);
@@ -112,7 +112,7 @@ public final class BleReceiverActivity extends Activity {
             JSONArray chars = service.optJSONArray("characteristics"); if (chars == null) continue;
             for (int j=0; j<chars.length(); j++) {
                 JSONObject ch = chars.optJSONObject(j); if (ch == null) continue;
-                text.append("\n  ").append(ch.optString("uuid", Language.tr("未知"))).append(Language.tr(" 属性0x"))
+                text.append("\n  ").append(ch.optString("uuid", Language.tr("未知"))).append(Language.tr(" 属性 0x"))
                         .append(Integer.toHexString(ch.optInt("properties"))).append(ch.optBoolean("subscribed") ? Language.tr(" 已订阅") : "");
             }
         }

@@ -9,7 +9,7 @@ root = Path.home() / 'location-bridge'
 source = (root / 'bridge_service.py').read_text(encoding='utf-8')
 match = re.search(r"^TARGET\s*=\s*['\"]([A-Za-z0-9-]{1,128})['\"]\s*$", source, re.MULTILINE)
 if not match:
-    raise SystemExit('No legacy target found. Set bridge-config.json manually.')
+    raise SystemExit('No legacy target found. Configure bridge-config.json manually.')
 path = root / 'bridge-config.json'
 try:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

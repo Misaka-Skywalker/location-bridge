@@ -2,6 +2,11 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 0.8.5
+
+- Revised wording across all six app languages for permissions, device selection, Wi-Fi pairing, link tests and connection status. The Wi-Fi pairing repair prompt now shows the selected device on a separate line in every language.
+- Updated Termux setup instructions and bridge messages, including the explanation shown when USB falls back to Wi-Fi. To update these messages on an existing installation, refresh the components in the final step of **Settings → Setup**.
+
 ## 0.8.4
 
 - Each receiver now has its own worker lock and cleanup record. If the supervisor exits unexpectedly, a replacement worker waits for the old worker to release the receiver. A pending cleanup stays visible when another device connects.

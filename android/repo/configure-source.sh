@@ -18,12 +18,12 @@ if not isinstance(key,str) or not re.fullmatch('[0-9a-f]{64}',key):
     os.replace(temporary,path)
 path.chmod(0o600)
 print('Termux 配对指纹：'+hashlib.sha256(bytes.fromhex(key)).hexdigest()[:12],flush=True)
-print('请核对助手显示相同指纹，在“设置 → 与 Termux 配对”中确认；密钥仅存手机私有目录。',flush=True)
+print('请核对助手中显示的相同指纹，并在“设置 → 与 Termux 配对”中确认；密钥仅保存在手机私有目录中。',flush=True)
 try:
     result=subprocess.run(['am','start','-n','org.locationbridge.source/.MainActivity',
                           '--es','pairing_token',key],timeout=10,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 except (OSError,subprocess.TimeoutExpired):
-    raise SystemExit('无法打开助手，请解锁后重新运行配置。') from None
+    raise SystemExit('无法打开助手，请先解锁手机后重新运行配置。') from None
 if result.returncode:
-    raise SystemExit('无法打开助手，请解锁后重新运行配置。')
+    raise SystemExit('无法打开助手，请先解锁手机后重新运行配置。')
 PYCODE

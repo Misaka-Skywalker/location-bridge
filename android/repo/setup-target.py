@@ -364,14 +364,14 @@ def wifi_pair(root, expected, *, repair=False):
                         f'HOME={GUEST_WIFI_HOME}', f'XDG_DATA_HOME={GUEST_WIFI_HOME}',
                         GUEST_PYTHON, GUEST_SETUP, 'wifi-pair-host', '', binds=binds)
         if repair:
-            print(f'Repairing Wi-Fi pairing for the device with UDID ending in {expected[-8:]}.\n'
-                  'Enter the PIN on that device. The saved record is replaced after pairing succeeds.', flush=True)
+            print(f'Repairing Wi-Fi pairing for the device whose UDID ends in {expected[-8:]}.\n'
+                  'Enter the PIN shown below on that device. The saved record will be replaced once pairing succeeds.', flush=True)
         print(
             'Wi-Fi pairing requires iOS or iPadOS 27 or later.\n'
             'Enable Developer Mode in Settings > Privacy & Security and restart the device if prompted.\n'
             'Connect it to the same Wi-Fi network as this Android device.\n'
             f'Open Settings > Developer > Paired Macs > Other Devices, tap {WIFI_HOST_NAME}, then Pair.\n'
-            f'Waiting up to {WIFI_TIMEOUT} seconds for pairing. Enter the PIN shown here on the device.',
+            f'Waiting up to {WIFI_TIMEOUT} seconds for pairing; enter the PIN shown below on that device.',
             flush=True,
         )
         displayed_pin = False

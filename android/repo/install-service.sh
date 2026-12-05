@@ -5,7 +5,7 @@ task_dir="$HOME/location-bridge"
 mkdir -p "$task_dir/service" "$HOME/.shortcuts"
 exec 9>"$task_dir/service/service.lock"
 if ! flock -n 9; then
-  printf '请先停止定位桥，再更新。\n'
+  printf '更新前请先停止定位桥。\n'
   exit 1
 fi
 files=(bridge_service.py bridge_usb.py bridge_status.py bridge_worker.py bridge_discovery.py bridge_fusion.py bridge_external.py external_location.py bridge-usb-daemon.sh bridge-launch.sh configure-app-launch.py bridge_targets.py list-targets.py bridge_group.py)

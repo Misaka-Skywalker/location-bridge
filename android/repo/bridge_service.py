@@ -41,12 +41,12 @@ def target_udid(explicit=None, config_path=None):
             with open(path, encoding='utf-8') as config_file:
                 config = json.load(config_file)
         except (OSError, ValueError) as exc:
-            raise ValueError('请通过 --udid 或本地 bridge-config.json 设置目标设备。') from exc
+            raise ValueError('请通过 --udid 参数或本地 bridge-config.json 指定目标设备。') from exc
         if not isinstance(config, dict):
             raise ValueError('bridge-config.json 必须是 JSON 对象。')
         explicit = config.get('udid')
     if not bridge_group.valid_udid(explicit):
-        raise ValueError('无效的设备 UDID。')
+        raise ValueError('设备 UDID 无效。')
     return explicit
 
 
@@ -56,7 +56,7 @@ def selected_udids(values):
     selected = [target_udid(value) for value in values]
     selected = [canonical_udid(udid) or udid for udid in selected]
     if len(set(selected)) != len(selected):
-        raise ValueError('目标设备重复。')
+        raise ValueError('目标设备不能重复。')
     return selected
 
 
@@ -70,7 +70,7 @@ def elapsed_time():
 def fusion_key(config):
     if (not isinstance(config, dict) or config.get('package') != 'org.locationbridge.source'
             or not isinstance(config.get('helper_key'), str) or not re.fullmatch(r'[0-9a-f]{64}', config['helper_key'])):
-        raise ValueError('请先安装定位助手并运行配置脚本，不能验证助手身份。')
+        raise ValueError('无法验证定位助手身份，请先安装定位助手并运行配置脚本。')
     return config['helper_key']
 
 
@@ -499,13 +499,13 @@ def stop(udids=None):
             print('桥接环境正被占用，请稍后重试。', file=sys.stderr)
             return 1
         if not info:
-            print('服务未运行；如上次异常退出，请检查清除状态。')
+            print('服务当前未运行；若上次异常退出，请检查模拟位置的清除状态。')
             return 1 if udids else 0
         session = Path(info['session_dir'])
         run_id = info['run_id']
         sessions = bridge_group.target_sessions(info)
         if udids and any(udid not in sessions for udid in udids):
-            print('指定的目标设备不属于当前桥接。', file=sys.stderr)
+            print('指定的目标设备不在当前桥接会话中。', file=sys.stderr)
             return 1
         selected = [sessions[udid] for udid in udids] if udids else [session]
         if alive:
@@ -526,21 +526,21 @@ def stop(udids=None):
         if not alive or (all(markers) and not wait_for_run):
             if any(marker.get('phase') != 'stopped' or marker.get('clear_pending') is not False
                    for marker in markers):
-                print('停止后无法确认已成功清除目标设备的模拟位置。', file=sys.stderr)
+                print('停止后尚未确认已成功清除目标设备的模拟位置。', file=sys.stderr)
                 return 1
             print('停止请求已完成。')
             if wait_for_run and same_run:
                 status()
             return 0
         time.sleep(.1)
-    print('停止仍在清理，请稍后查看状态。', file=sys.stderr)
+    print('停止过程仍在清理中，请稍后查看状态。', file=sys.stderr)
     return 1
 
 
 def replacement_run(run_id):
     info = current()
     if info is None or info['run_id'] != run_id:
-        raise ValueError('当前桥接已变化；请重新选择测试设备。')
+        raise ValueError('当前桥接状态已变化，请重新选择测试设备。')
     return info
 
 
@@ -568,7 +568,7 @@ def prepare_replacement(run_id):
                 for directory in directories:
                     marker = bridge_group.run_record(directory / 'final.status.json', run_id)
                     if marker.get('phase') not in ('stopped', 'error') or marker.get('clear_pending') is not False:
-                        raise ValueError('旧桥接的模拟位置清除未确认，无法开始链路测试。')
+                        raise ValueError('尚未确认旧桥接的模拟位置已清除，无法开始链路测试。')
                 return
             if not requested:
                 bridge_group.request_stop(session, run_id)
@@ -581,13 +581,13 @@ def prepare_replacement(run_id):
 
 def prepare_socket(path):
     if not os.path.lexists(path): return
-    if not stat.S_ISSOCK(os.lstat(path).st_mode): raise RuntimeError('USB socket 路径被非 socket 文件占用')
+    if not stat.S_ISSOCK(os.lstat(path).st_mode): raise RuntimeError('USB socket 路径已被非 socket 文件占用。')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(2)
         try: sock.connect(str(path))
         except (ConnectionRefusedError, FileNotFoundError):
             with contextlib.suppress(FileNotFoundError): path.unlink()
-        else: raise RuntimeError('已有 USB 服务占用 socket，不能覆盖')
+        else: raise RuntimeError('已有 USB 服务占用 socket，无法覆盖。')
 
 
 async def bounded(*args, timeout=5):
@@ -951,19 +951,19 @@ async def supervise(args, info):
         if not devices and status_key:
             import bridge_usb
             status_issue = 'usb_role'; status_wakeup.set()
-            set_state('正在检查 USB 控制权；请保持目标设备连接。')
+            set_state('正在检查 USB 控制权，请保持目标设备处于连接状态。')
             try:
                 role = await bridge_usb.request(status_key, stop_requested=stopped)
             except (OSError, ValueError, asyncio.TimeoutError):
                 status_issue = 'usb_role_failed'
-                raise RuntimeError('无法检查 USB 控制权；请打开定位助手并检查连接。') from None
+                raise RuntimeError('无法检查 USB 控制权；请打开定位助手并检查 USB 连接。') from None
             atomic_json(session / 'usb-role.json', role)
             if role['result'] != 'host' or role['data_role'] != 'host':
                 status_issue = 'usb_permission' if role['result'] == 'permission_required' else 'usb_role_failed'
                 if role['result'] == 'permission_required':
-                    raise RuntimeError('USB 自动纠正未授权；需由电脑一次性授予定位助手 DUMP 权限，或在 USB 设置中手动选择本机控制。')
+                    raise RuntimeError('USB 自动纠正未获得授权；请在电脑上为定位助手一次性授予 DUMP 权限，或在系统 USB 设置中手动选择由本机控制。')
                 raise RuntimeError('无法切换 USB 控制权；请检查数据线、OTG 和系统 USB 设置。')
-            set_state('USB 主机角色已就绪；正在等待设备识别。')
+            set_state('USB 主机角色已就绪，正在等待识别设备。')
             end = asyncio.get_running_loop().time() + 5
             while not devices and asyncio.get_running_loop().time() < end:
                 if stopped(): raise InterruptedError('已停止')
@@ -974,9 +974,9 @@ async def supervise(args, info):
         if stopped(): raise InterruptedError('已停止')
         if len(devices) != 1 or not isinstance(devices[0], str) or not re.fullmatch(r'/dev/bus/usb/\d+/\d+', devices[0]):
             status_issue = 'usb_missing'
-            raise RuntimeError('未找到唯一 USB 设备；请连接目标设备，设置 USB 控制权为本机并打开 OTG。')
+            raise RuntimeError('未找到唯一的 USB 设备；请连接目标设备，将 USB 控制权设为本机并开启 OTG。')
         status_issue = 'waiting_usb'; status_wakeup.set()
-        set_state('等待 USB 授权；如设备忙，请关闭文件或照片传输。')
+        set_state('正在等待 USB 授权；若提示设备正忙，请关闭文件或照片传输。')
         usb_log = APP / 'usbmuxd.log'
         usb_log_start = usb_log_position(usb_log)
         # The callback may be delivered after a USB permission prompt outlives this attempt.
@@ -992,9 +992,9 @@ async def supervise(args, info):
             if stopped(): raise InterruptedError('已停止')
             if sock.is_socket():
                 break
-            if usb_exited_with_error(usb.returncode): raise RuntimeError('USB 授权或服务启动失败；如设备忙请关闭文件或照片传输。')
+            if usb_exited_with_error(usb.returncode): raise RuntimeError('USB 授权或服务启动失败；若设备正忙，请关闭文件或照片传输后重试。')
             await asyncio.sleep(.1)
-        else: raise RuntimeError('USB 服务等待超时，请检查授权与 USB 控制权。')
+        else: raise RuntimeError('等待 USB 服务超时，请检查 USB 授权与控制权设置。')
         # Socket creation alone does not mean the device interface was claimed.
         # Let configuration fallback complete before classifying a busy failure.
         settle_end = asyncio.get_running_loop().time() + 1
@@ -1003,7 +1003,7 @@ async def supervise(args, info):
             await asyncio.sleep(min(.1, max(0, settle_end - asyncio.get_running_loop().time())))
         if usb_log_busy(usb_current_log(usb_log, usb_log_start)):
             status_issue = 'usb_busy'; status_wakeup.set()
-            raise RuntimeError('USB 接口被占用；请关闭手机上的文件或照片传输后重试。')
+            raise RuntimeError('USB 接口正被占用；请关闭手机上的文件或照片传输后重试。')
         status_issue = 'none'; status_wakeup.set()
         bind = ['--bind', f'{sock}:/mnt/usbmuxd']
         env = ['USBMUXD_SOCKET_ADDRESS=/mnt/usbmuxd']
@@ -1021,7 +1021,7 @@ async def supervise(args, info):
             helper_key = fusion_key(read_json(TASK / 'source-config.json'))
         set_state('正在连接目标设备。')
         try: await bounded('termux-wake-lock', timeout=5)
-        except (OSError, asyncio.TimeoutError): set_state('无法取得唤醒锁，后台运行可能中断。')
+        except (OSError, asyncio.TimeoutError): set_state('无法获取唤醒锁，后台运行可能会中断。')
         if stopped(): raise InterruptedError('已停止')
         bind = []; env = []
         devices = None
@@ -1030,7 +1030,7 @@ async def supervise(args, info):
             if status_key:
                 import bridge_usb
                 status_issue = 'usb_role'; status_wakeup.set()
-                set_state('正在检查是否已连接 目标设备 USB。')
+                set_state('正在检查是否已通过 USB 连接目标设备。')
                 try:
                     role = await bridge_usb.request(status_key, operation='auto', stop_requested=stopped)
                 except (OSError, ValueError, asyncio.TimeoutError):
@@ -1043,7 +1043,7 @@ async def supervise(args, info):
             info['transport'] = transport
             atomic_json(APP / 'current.json', info)
             status_issue = 'none'; status_wakeup.set()
-            if transport == 'wifi': set_state('未识别到 目标设备 USB 设备；正在通过 Wi-Fi 连接。')
+            if transport == 'wifi': set_state('未通过 USB 识别到目标设备；正在改用 Wi-Fi 连接。')
         if transport == 'usb':
             try:
                 bind, env = await open_usb(devices)
@@ -1058,7 +1058,7 @@ async def supervise(args, info):
                 info['transport'] = transport
                 atomic_json(APP / 'current.json', info)
                 status_issue = 'none'; status_wakeup.set()
-                set_state(f'{exc} 正在通过 Wi-Fi 连接所选设备。')
+                set_state(f"{str(exc).removesuffix('。')}；正在改用 Wi-Fi 连接所选设备。")
         if args.mode == 'fusion':
             import bridge_fusion
             helper_deadline = helper_start_deadline()
@@ -1067,9 +1067,9 @@ async def supervise(args, info):
                                            str(helper_deadline), '--es', 'bridge_auth',
                                            hmac.new(bytes.fromhex(helper_key), ('start\n'+str(helper_deadline)).encode(),hashlib.sha256).hexdigest(), timeout=10)
             if code or b'Error' in out or b'Exception' in err:
-                raise RuntimeError('无法打开定位助手，请先授权精确位置。')
+                raise RuntimeError('无法打开定位助手，请先授予精确位置权限。')
             status_issue = 'waiting_helper'; status_wakeup.set()
-            set_state('等待定位助手就绪。')
+            set_state('正在等待定位助手就绪。')
             while boottime_ms() < helper_deadline:
                 if stopped():
                     raise InterruptedError('已停止')
@@ -1086,7 +1086,7 @@ async def supervise(args, info):
                     pass
                 await asyncio.sleep(.2)
             else:
-                raise RuntimeError('定位助手启动超时，请检查精确位置授权与系统定位。')
+                raise RuntimeError('定位助手启动超时，请检查精确位置权限与系统定位设置。')
             if stopped():
                 raise InterruptedError('已停止')
         if stopped(): raise InterruptedError('已停止')
@@ -1147,7 +1147,7 @@ async def supervise(args, info):
             set_state('正在停止并清除模拟位置。')
         elif worker.returncode is not None:
             if worker.returncode != 0: final_phase = 'error'; status_issue = 'worker_error'
-            set_state(f'工作进程退出，代码 {worker.returncode}；请检查清除状态。')
+            set_state(f'工作进程已退出（退出码 {worker.returncode}）；请检查模拟位置清除状态。')
         else:
             set_state('正在停止并清除模拟位置。')
     except (OSError, ValueError, RuntimeError, asyncio.TimeoutError, InterruptedError) as exc:
@@ -1195,8 +1195,8 @@ async def supervise(args, info):
                 reply = await asyncio.to_thread(bridge_fusion.request_snapshot, helper_key, 'stop')
                 if reply.get('running') is not False: raise ValueError('stop_unconfirmed')
             except (OSError, ValueError):
-                if helper_activated: set_state('无法确认定位助手停止；可在助手或通知中点停止。')
-                else: set_state('启动期限已过；若助手仍运行，请在助手或通知中点停止。')
+                if helper_activated: set_state('无法确认定位助手是否已停止；可在助手界面或系统通知中点击“停止”。')
+                else: set_state('启动已超时；若定位助手仍在运行，请在助手界面或系统通知中点击“停止”。')
         try: await bounded('termux-wake-unlock', timeout=5)
         except (OSError, asyncio.TimeoutError): pass
         if not multiple:
@@ -1227,12 +1227,12 @@ async def supervise(args, info):
         for sig in (signal.SIGTERM, signal.SIGINT): loop.remove_signal_handler(sig)
     if final_phase == 'error':
         if final_pending:
-            print('无法确认已清除目标设备上的模拟位置。', file=sys.stderr)
+            print('尚未确认已清除目标设备上的模拟位置。', file=sys.stderr)
         elif status_issue == 'worker_error':
             print('桥接工作进程异常退出。', file=sys.stderr)
         return 1
     if nemo and link_test['result'] in ('failed', 'partial'):
-        print('有目标未确认完整的尼莫点轨迹或清除请求。', file=sys.stderr)
+        print('部分目标设备未确认完成尼莫点测试轨迹或模拟位置清除。', file=sys.stderr)
         return 1
     return 0
 
@@ -1246,9 +1246,9 @@ def main():
     start.add_argument('--duration', type=int)
     start.add_argument('--route', choices=['nemo'], help='为 test 模式选择尼莫点路线')
     start.add_argument('--udid', action='append', help='目标设备 UDID；可多次指定，默认读取本地 bridge-config.json')
-    start.add_argument('--replace-run', help='尼莫点测试开始前停止已确认的桥接会话')
+    start.add_argument('--replace-run', help='开始尼莫点测试前，先停止当前已确认的桥接会话')
     stop_command = sub.add_parser('stop')
-    stop_command.add_argument('--udid', action='append', help='只停止指定目标；省略则停止全部')
+    stop_command.add_argument('--udid', action='append', help='仅停止指定目标设备；省略时停止全部设备')
     sub.add_parser('status')
     args = parser.parse_args()
     if args.command == 'status': return status()
@@ -1259,26 +1259,26 @@ def main():
             stop_command.error(str(exc))
         return stop(ids)
     if args.route and (args.mode != 'test' or not args.udid):
-        start.error('尼莫点路线需要 test 模式和明确指定的目标设备。')
+        start.error('使用尼莫点测试路线时，需同时指定 test 模式与目标设备。')
     if args.replace_run is not None and (args.route != 'nemo' or not RUN_ID.fullmatch(args.replace_run)):
-        start.error('replace-run 需要尼莫点测试、明确指定的目标设备及有效的会话 ID。')
+        start.error('使用 replace-run 时，需同时指定尼莫点测试、目标设备及有效的会话 ID。')
     if args.duration is None:
         args.duration = 60 if args.route == 'nemo' else 90
-    if not 30 <= args.duration <= 180: start.error('duration 必须在 30 到 180 秒之间')
+    if not 30 <= args.duration <= 180: start.error('duration 必须介于 30 至 180 秒之间。')
     try:
         ids = selected_udids(args.udid or [target_udid()])
         multiple = len(ids) > 1
         if multiple:
             if args.transport == 'usb':
-                raise ValueError('USB 只能连接一台目标设备；请选择自动或 Wi-Fi。')
+                raise ValueError('USB 一次只能连接一台目标设备；多台设备请选择自动或 Wi-Fi。')
             args.transport = 'wifi'
         if multiple or args.replace_run:
             transport = args.transport
             paired = {item['id'] for item in catalog(TASK)
                       if transport == 'auto' or item[transport]}
             if any(udid not in paired for udid in ids):
-                raise ValueError('多设备连接要求每台所选设备已完成 Wi-Fi 配对。' if multiple
-                                 else '测试设备的配对已变化；请重新选择测试设备。')
+                raise ValueError('多设备连接要求所选的每台设备均已完成 Wi-Fi 配对。' if multiple
+                                 else '测试设备的配对状态已变更，请重新选择测试设备。')
     except (OSError, RuntimeError, ValueError, ImportError) as exc:
         if args.replace_run:
             return replacement_error(exc)
@@ -1308,9 +1308,9 @@ def main():
                     return 1
                 if (old.get('mode') == args.mode and old.get('requested_transport', old.get('transport')) == args.transport
                         and set(old.get('udids', [])) == set(ids) and old.get('route') == args.route):
-                    print('相同模式和目标已运行。')
+                    print('相同模式与目标设备的会话已在运行。')
                     return 0
-                message = '服务已运行，请先停止再切换模式或目标。'
+                message = '服务已在运行，请先停止后再切换模式或目标设备。'
                 print(message)
                 print(message, file=sys.stderr)
                 return 1

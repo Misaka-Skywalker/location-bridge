@@ -1,7 +1,9 @@
 import asyncio
+import contextlib
 import fcntl
 import hashlib
 import hmac
+import io
 import json
 import os
 from pathlib import Path
@@ -104,7 +106,7 @@ class UsbDaemonLeaseTests(unittest.TestCase):
             self.assertFalse(started.exists())
 
 class SupervisorUsbTests(unittest.IsolatedAsyncioTestCase):
-    async def run_case(self, lists, helper_result, mode='hybrid', transport='usb'):
+    async def run_case(self, lists, helper_result, mode='hybrid', transport='usb', *, usb_error=None):
         import tempfile
         import types
         import bridge_service as service
@@ -125,6 +127,8 @@ class SupervisorUsbTests(unittest.IsolatedAsyncioTestCase):
             async def launch(*args, **kwargs):
                 calls.append(('launch', *args))
                 calls.append(('launch',))
+                if usb_error is not None and args[0] == 'termux-usb':
+                    raise RuntimeError(usb_error)
                 raise RuntimeError('test launch reached')
             with mock.patch.object(service,'TASK',root), mock.patch.object(service,'APP',root), \
                  mock.patch.object(service,'bounded',bounded), mock.patch.object(bridge_usb,'request',helper), \
@@ -169,6 +173,17 @@ class SupervisorUsbTests(unittest.IsolatedAsyncioTestCase):
                 calls, _ = await self.run_case([[]], {'result':role,'data_role':'unknown','devices':[]}, transport='auto')
                 self.assertIn(('helper','auto'), calls)
                 self.assertTrue(any(c[:2] == ('launch','proot-distro') and c[c.index('--transport') + 1] == 'wifi' for c in calls))
+
+    async def test_auto_formats_usb_failure_before_falling_back_to_wifi(self):
+        role = {'result': 'host', 'data_role': 'host', 'devices': ['/dev/bus/usb/001/002']}
+        for error in ('USB 连接失败。', 'USB 连接失败'):
+            with self.subTest(error=error), contextlib.redirect_stdout(io.StringIO()) as output:
+                calls, _ = await self.run_case([[]], role, transport='auto', usb_error=error)
+                self.assertIn('USB 连接失败；正在改用 Wi-Fi 连接所选设备。', output.getvalue().splitlines())
+                wifi_launch = [call for call in calls if call[:2] == ('launch', 'proot-distro')]
+                self.assertEqual(len(wifi_launch), 1)
+                worker_args, = wifi_launch
+                self.assertEqual(worker_args[worker_args.index('--transport') + 1], 'wifi')
 
     async def test_auto_keeps_ambiguity_error_for_multiple_apple_usb_candidates(self):
         calls, marker = await self.run_case([[]], {'result':'host','data_role':'host',

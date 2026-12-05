@@ -138,7 +138,7 @@ final class McduPanel extends LinearLayout {
         if(commandNewer && !commandState.equals("none")) {
             boolean stopping="stop".equals(str(commandStatus,"operation","")) && commandState.equals("pending");
             bridgeHeading.setText(Language.tr(commandState.equals("failed")?"设备连接：命令执行失败":stopping?"设备连接：已发送断开请求":"设备连接：等待连接报告"));
-            showMessage(bridgeDetails,Language.tr("terminal_open_failed".equals(str(commandStatus,"error",""))?"请点击 Termux 通知打开终端，让命令继续执行":commandState.equals("failed")?"请检查 Termux 应用调用设置和桥接脚本":commandState.equals("unconfirmed")?"尚未收到状态，请在 Termux 中检查启动结果":commandState.equals("completed")?"命令已结束，连接状态尚未确认":"正在调用 Termux，请处理可能出现的授权提示"));
+            showMessage(bridgeDetails,Language.tr("terminal_open_failed".equals(str(commandStatus,"error",""))?"请点击 Termux 通知打开终端，使命令继续执行":commandState.equals("failed")?"请检查 Termux 的外部应用调用设置和桥接脚本":commandState.equals("unconfirmed")?"尚未收到状态，请在 Termux 中检查启动结果":commandState.equals("completed")?"命令已结束，连接状态尚未确认":"正在调用 Termux，请处理可能出现的授权提示"));
             return;
         }
         JSONObject test=report==null?null:report.optJSONObject("link_test");
@@ -165,9 +165,9 @@ final class McduPanel extends LinearLayout {
             case "connected":state=Language.tr("已连接");break;
             case "reconnecting":state=Language.tr("正在重连");break;
             case "stopping":state=Language.tr("正在停止");break;
-            case "stopped":state=Language.tr("连接已结束");break;
+            case "stopped":state=Language.tr("已结束");break;
             case "error":state=Language.tr("连接异常");break;
-            default:state=Language.tr("连接状态未知");
+            default:state=Language.tr("状态未知");
         }
         int total=report.optInt("target_count",0), online=report.optInt("connected_count",0);
         String count=total>1 ? " · "+online+"/"+total : "";
@@ -362,14 +362,14 @@ final class McduPanel extends LinearLayout {
             case "eligible":case "gnss_fresh":case "disabled":return "";
             case "gnss_velocity_unavailable":return Language.tr("等待可靠的 GNSS 地速和航迹角");
             case "waiting_anchor":case "waiting_gnss":return Language.tr("等待 GNSS 数据完成初始校准");
-            case "reference_expired":return Language.tr("需要新的 GNSS 位置更新磁差");
+            case "reference_expired":return Language.tr("需要新的 GNSS 位置以更新磁差");
             case "sensor_stale":case "sensor_timing":return Language.tr("运动数据中断，等待重新校准");
             case "sensor_accuracy_low":case "invalid_sensor_sample":case "heading_accuracy_low":return Language.tr("传感器质量不足，暂停推算");
             case "speed_limit":return Language.tr("推算速度超出范围，等待 GNSS 校准");
             case "latitude_limit":return Language.tr("超出惯导支持的纬度范围");
             case "magnetic_unavailable":return Language.tr("等待有效地磁数据");
             case "invalid_acceleration":return Language.tr("加速度数据异常，等待 GNSS 校准");
-            case "direction_unavailable":return Language.tr("等待可靠姿态数据");
+            case "direction_unavailable":return Language.tr("等待可靠的姿态数据");
             case "sensor_unavailable":case "registration_failed":return Language.tr("运动传感器不可用");
             default:return Language.tr("推算已暂停，等待重新校准");
         }

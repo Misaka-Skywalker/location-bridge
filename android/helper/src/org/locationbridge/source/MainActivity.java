@@ -128,7 +128,7 @@ public final class MainActivity extends Activity {
         if (getSharedPreferences(PREFS, MODE_PRIVATE).contains(TOKEN)) {
             candidateToken = null;
             returnToSetupAfterCandidate = true;
-            Toast.makeText(this, Language.tr("已配对，不会更换密钥"), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Language.tr("已完成配对，不会更换当前密钥"), Toast.LENGTH_LONG).show();
         } else if (AuthProtocol.isHex64(offered)) {
             candidateToken = offered;
         } else {
@@ -152,7 +152,7 @@ public final class MainActivity extends Activity {
     private String pairingFingerprint(String token, boolean paired) {
         try {
             return Language.tr(paired ? "已配对，指纹：" : "待确认配对，指纹：") + AuthProtocol.fingerprint(token);
-        } catch (Exception e) { return Language.tr("指纹计算失败"); }
+        } catch (Exception e) { return Language.tr("无法获取密钥指纹"); }
     }
     private void confirmPairing() {
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -173,7 +173,7 @@ public final class MainActivity extends Activity {
                         if (preferences.contains(TOKEN) || !offered.equals(candidateToken)) return;
                         boolean saved=preferences.edit().putString(TOKEN,offered).commit();
                         if(saved) candidateToken=null;
-                        Toast.makeText(this,saved?Language.tr("配对成功"):Language.tr("配对保存失败"),Toast.LENGTH_LONG).show();
+                        Toast.makeText(this,saved?Language.tr("配对成功"):Language.tr("配对信息保存失败"),Toast.LENGTH_LONG).show();
                         updatePairStatus();
                         if(saved) buildPanel(panel.currentPage());
                         if(saved && getSharedPreferences("setup_wizard",MODE_PRIVATE).getBoolean("active",false)) {
@@ -255,7 +255,7 @@ public final class MainActivity extends Activity {
     private void showTermuxHelp() {
         new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
                 .setTitle(Language.tr("Termux 启动设置"))
-                .setMessage(Language.tr("首次使用需允许定位助手在 Termux 中运行命令，并在 Termux 中开启应用调用。此权限允许访问 Termux 环境和文件；本助手只调用固定的定位桥脚本。完成一次性设置后，可直接点击“连接设备”，无需桌面小组件。"))
+                .setMessage(Language.tr("首次使用前，需授予定位助手在 Termux 中运行命令的权限，并在 Termux 中开启外部应用调用。此权限允许访问 Termux 环境与文件；本助手仅运行固定的桥接脚本。完成这项一次性设置后，即可直接点击“连接设备”，无需使用桌面小组件。"))
                 .setPositiveButton(Language.tr("检查启动接口"),(d,w)->requestBridgeCommand(TermuxCommand.STATUS))
                 .setNeutralButton(Language.tr("仅打开 Termux"),(d,w)->openTermux())
                 .setNegativeButton(Language.tr("返回"),null).show();
@@ -270,7 +270,7 @@ public final class MainActivity extends Activity {
         if(checkSelfPermission(TermuxBridge.PERMISSION)!=PackageManager.PERMISSION_GRANTED) {
             new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
                     .setTitle(Language.tr("允许调用 Termux"))
-                    .setMessage(Language.tr("连接按钮需要“在 Termux 中运行命令”权限。该权限允许定位助手访问 Termux 环境和文件；本助手仅运行固定的桥接启动、停止和状态脚本。"))
+                    .setMessage(Language.tr("点击“连接设备”需要“在 Termux 中运行命令”权限。该权限允许定位助手访问 Termux 环境与文件；本助手仅运行固定的桥接启动、停止和状态脚本。"))
                     .setPositiveButton(Language.tr("继续授权"),(d,w)->{
                         pendingTermuxCommand=command;
                         requestPermissions(new String[]{TermuxBridge.PERMISSION},TERMUX_PERMISSION_REQUEST);
@@ -516,14 +516,14 @@ public final class MainActivity extends Activity {
             boolean pending=pendingDirectoryPermission; pendingDirectoryPermission=false;
             if(pending && checkSelfPermission(TermuxBridge.PERMISSION)==PackageManager.PERMISSION_GRANTED) requestDirectoryView();
             else if(checkSelfPermission(TermuxBridge.PERMISSION)!=PackageManager.PERMISSION_GRANTED)
-                Toast.makeText(this,Language.tr("未获得权限；可在系统应用权限中允许 Termux 命令"),Toast.LENGTH_LONG).show();
+                Toast.makeText(this,Language.tr("未获得权限；可在系统应用权限设置中允许运行 Termux 命令"),Toast.LENGTH_LONG).show();
             return;
         }
         if(requestCode==TERMUX_PERMISSION_REQUEST) {
             TermuxCommand command=pendingTermuxCommand;pendingTermuxCommand=null;
             if(command!=null && checkSelfPermission(TermuxBridge.PERMISSION)==PackageManager.PERMISSION_GRANTED)
                 requestBridgeCommand(command);
-            else Toast.makeText(this,Language.tr(checkSelfPermission(TermuxBridge.PERMISSION)==PackageManager.PERMISSION_GRANTED?"授权完成，请再次点击连接按钮":"未获得权限；可在系统应用权限中允许 Termux 命令"),Toast.LENGTH_LONG).show();
+            else Toast.makeText(this,Language.tr(checkSelfPermission(TermuxBridge.PERMISSION)==PackageManager.PERMISSION_GRANTED?"授权完成，请再次点击“连接设备”":"未获得权限；可在系统应用权限设置中允许运行 Termux 命令"),Toast.LENGTH_LONG).show();
             return;
         }
         if(requestCode==1 && pendingLogStart) {
@@ -551,7 +551,7 @@ public final class MainActivity extends Activity {
         if (!fineGranted()) { requestPermissionsIfNeeded(); return; }
         LocationManager manager = (LocationManager)getSystemService(LOCATION_SERVICE);
         if (!manager.isLocationEnabled()) {
-            Toast.makeText(this, Language.tr("请先打开系统定位"), Toast.LENGTH_LONG).show(); return;
+            Toast.makeText(this, Language.tr("请先开启系统定位"), Toast.LENGTH_LONG).show(); return;
         }
         try {
             Intent serviceIntent = new Intent(this, LocationService.class);
@@ -568,12 +568,12 @@ public final class MainActivity extends Activity {
                 ? new String[]{Language.tr("停止记录")}
                 : new String[]{Language.tr("开始记录"),Language.tr("导出已保存的日志")};
         new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
-                .setTitle(Language.tr("测试日志")+"\n\n"+Language.tr("日志包含经纬度和运动数据，仅保存在本机，除非您选择导出。"))
+                .setTitle(Language.tr("测试日志")+"\n\n"+Language.tr("测试日志包含经纬度和运动数据，除非您主动导出，否则仅保存在本机。"))
                 .setItems(choices,(dialog,index)->{
                     if(recording) {
                         LocationService current=LocationService.instance;
                         if(current!=null) current.requestLogStop();
-                        Toast.makeText(this,Language.tr("正在停止记录，请稍后导出"),Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this,Language.tr("正在停止记录，请在保存完成后导出"),Toast.LENGTH_SHORT).show();
                     } else if(index==0) startFlightLog();
                     else listFlightLogs();
                 }).setNegativeButton(Language.tr("返回"),null).show();
@@ -581,7 +581,7 @@ public final class MainActivity extends Activity {
     private void startFlightLog() {
         if(!fineGranted()) { pendingLogStart=true; requestPermissionsIfNeeded(); return; }
         LocationManager manager=(LocationManager)getSystemService(LOCATION_SERVICE);
-        if(!manager.isLocationEnabled()) { Toast.makeText(this,Language.tr("请先打开系统定位"),Toast.LENGTH_LONG).show(); return; }
+        if(!manager.isLocationEnabled()) { Toast.makeText(this,Language.tr("请先开启系统定位"),Toast.LENGTH_LONG).show(); return; }
         try {
             shownLogError=null;
             startForegroundService(new Intent(this,LocationService.class).setAction(LocationService.RECORD_START));
@@ -591,7 +591,7 @@ public final class MainActivity extends Activity {
     private void listFlightLogs() {
         LocationService service=LocationService.instance;
         if(service!=null && service.isLogging()) {
-            Toast.makeText(this,Language.tr("请先停止记录，等待保存完成"),Toast.LENGTH_LONG).show(); return;
+            Toast.makeText(this,Language.tr("请先停止记录并等待保存完成"),Toast.LENGTH_LONG).show(); return;
         }
         File directory=new File(getFilesDir(),"test-logs");
         new Thread(()->{
@@ -600,7 +600,7 @@ public final class MainActivity extends Activity {
                 if(isFinishing() || isDestroyed()) return;
                 LocationService current=LocationService.instance;
                 if(current!=null && current.isLogging()) {
-                    Toast.makeText(this,Language.tr("请先停止记录，等待保存完成"),Toast.LENGTH_LONG).show(); return;
+                    Toast.makeText(this,Language.tr("请先停止记录并等待保存完成"),Toast.LENGTH_LONG).show(); return;
                 }
                 if(files==null || files.length==0) { Toast.makeText(this,Language.tr("暂无已保存的测试日志"),Toast.LENGTH_LONG).show(); return; }
                 String[] names=new String[files.length];
@@ -632,9 +632,9 @@ public final class MainActivity extends Activity {
         if(requestCode!=EXPORT_LOG_REQUEST) return;
         String selected=exportLogName; exportLogName=null;
         if(resultCode!=RESULT_OK || data==null || data.getData()==null) return;
-        if(selected==null) { Toast.makeText(this,Language.tr("无法找到所选日志，请重试"),Toast.LENGTH_LONG).show(); return; }
+        if(selected==null) { Toast.makeText(this,Language.tr("找不到所选日志，请重试"),Toast.LENGTH_LONG).show(); return; }
         LocationService current=LocationService.instance;
-        if(current!=null && current.isLogging()) { Toast.makeText(this,Language.tr("请先停止记录，等待保存完成"),Toast.LENGTH_LONG).show(); return; }
+        if(current!=null && current.isLogging()) { Toast.makeText(this,Language.tr("请先停止记录并等待保存完成"),Toast.LENGTH_LONG).show(); return; }
         android.net.Uri destination=data.getData();
         android.content.Context app=getApplicationContext();
         new Thread(()->{
@@ -663,7 +663,7 @@ public final class MainActivity extends Activity {
         } else if (attempts > 0) {
             handler.postDelayed(() -> returnToTermuxWhenReady(attempts - 1), 100);
         } else {
-            Toast.makeText(this, Language.tr("服务未启动，请检查系统定位和权限"), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Language.tr("定位服务未启动，请检查系统定位和权限"), Toast.LENGTH_LONG).show();
         }
     }
     private void updateStatus() {
@@ -679,7 +679,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,Language.tr("测试日志写入失败，请检查存储空间"),Toast.LENGTH_LONG).show();
         }
         try {panel.update(service==null?null:service.snapshot(),fineGranted(),enabled,bridge);}
-        catch(Exception error){panel.update(null,fineGranted(),enabled,bridge);panel.fault(Language.tr("定位状态读取失败，请停止后重新启动"));}
+        catch(Exception error){panel.update(null,fineGranted(),enabled,bridge);panel.fault(Language.tr("定位状态读取失败，请停止定位后重新启动"));}
     }
     @Override protected void onResume() {
         super.onResume(); resumed=true; handler.post(refresh);

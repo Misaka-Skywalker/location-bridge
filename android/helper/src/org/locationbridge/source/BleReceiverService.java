@@ -111,7 +111,7 @@ public final class BleReceiverService extends Service {
         PendingIntent open = PendingIntent.getActivity(this, 42, new Intent(this,BleReceiverActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop = PendingIntent.getService(this, 42, new Intent(this,BleReceiverService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new Notification.Builder(this,"ble_receiver").setContentTitle(Language.tr("蓝牙定位接收运行中"))
-                .setContentText(Language.tr("点击查看状态，或停止接收")) .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setContentText(Language.tr("点击查看状态或停止接收")) .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,Language.tr("停止"),stop).build()).build();
         startForeground(42,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
     }

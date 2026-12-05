@@ -56,9 +56,9 @@ def brief(status):
     phases={'not_started':'未启动','connecting':'连接中','connected':'已连接','reconnecting':'正在重连',
             'stopping':'正在停止','stopped':'已停止','error':'连接异常','unknown':'状态未知'}
     sources={'gps':'GPS','network':'网络','fused':'系统融合','test':'测试轨迹','inertial':'惯性推算','ble_lns':'外部定位','unknown':'未知'}
-    issues={'waiting_usb':'等待 USB 授权','usb_missing':'未找到 目标设备 USB 设备','waiting_helper':'等待定位助手',
+    issues={'waiting_usb':'等待 USB 授权','usb_missing':'未找到 USB 目标设备','waiting_helper':'等待定位助手',
             'usb_role':'正在检查 USB 主机角色','usb_permission':'USB 自动纠正尚未授权','usb_role_failed':'USB 主机角色未就绪','usb_busy':'USB 接口被占用',
-            'source_unavailable':'位置不可用','worker_error':'工作进程异常','clear_unconfirmed':'清除状态未确认',
+            'source_unavailable':'暂无可用位置','worker_error':'工作进程异常','clear_unconfirmed':'清除状态未确认',
             'bridge_error':'桥接异常','worker_stale':'工作进程状态过期'}
     phase=phases.get(status['phase'],'状态未知')
     transport={'usb':'USB','wifi':'Wi-Fi'}.get(status['transport'])

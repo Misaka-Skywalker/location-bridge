@@ -14,7 +14,7 @@ The helper supports Android API 31 or newer. Install a JDK 17 or newer, Android 
 python3 android/helper/build.py --sdk /path/to/android-sdk --build-tools 36.0.0
 ```
 
-Alternatively set `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Use `JAVA_HOME` to select the JDK. Version 0.8.4 builds to `android/apks/location-bridge-source-0.8.4.apk`. Keep the local signing key secure for future upgrades. Android requires the same signing key when updating an installed APK in place. For unsigned CI builds, pass `--unsigned`. The source archive excludes SDKs, keys, APKs and generated runtime bundles. [Prebuilt APK and installation](../../README.md#install-and-connect)
+Alternatively set `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Use `JAVA_HOME` to select the JDK. Version 0.8.5 builds to `android/apks/location-bridge-source-0.8.5.apk`. Keep the local signing key secure for future upgrades. Android requires the same signing key when updating an installed APK in place. For unsigned CI builds, pass `--unsigned`. The source archive excludes SDKs, keys, APKs and generated runtime bundles. [Prebuilt APK and installation](../../README.md#install-and-connect)
 
 ## Prepare a runtime for local staging
 
