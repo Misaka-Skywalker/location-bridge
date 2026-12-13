@@ -2,6 +2,12 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 0.9.0
+
+- At high speed, the helper checks repeated GPS delivery delays against ground speed and the fused position before changing sources. Staggered sampling alone does not trigger a switch.
+- Track smoothing can now bridge a gap of up to 250 ms between the latest GNSS velocity and a newer fused fix. The helper checks at least six seconds of raw positions for agreement and retains the original timestamp and accuracy.
+- After at least five seconds of confirmed rest with reliable sensors, the helper can estimate horizontal acceleration bias. The correction lasts up to 30 seconds and clears sooner if the phone changes orientation or sensor readings stop. Drift can still accumulate during a GNSS outage.
+
 ## 0.8.6
 
 - A disconnect detected while sending a clear command or shortly afterwards leaves cleanup pending and blocks a direct switch to a link test. The device does not acknowledge this command. Check normal location on the receiver.
