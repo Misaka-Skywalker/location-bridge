@@ -81,11 +81,13 @@ public final class LocationService extends Service {
         gnss = new NativeGnssMonitor(this);
         inertialEnabled = getSharedPreferences("native_inertial", MODE_PRIVATE).getBoolean("enabled", true);
         motion = new NativeMotionSensors(this, new NativeMotionSensors.Listener() {
-            @Override public void onSample(long elapsed, double east, double north, double magnitude, double angularSpeed) {
+            @Override public void onSample(long elapsed, double east, double north, double magnitude, double angularSpeed,
+                                           float[] calibrationPose) {
                 synchronized (LocationService.this) {
                     if (running && inertialEnabled) {
                         deadReckoning.setUncertaintyGrowthScale(motion.uncertaintyGrowthScale());
-                        deadReckoning.acceleration(elapsed,east,north,magnitude,angularSpeed,SystemClock.elapsedRealtimeNanos());
+                        deadReckoning.acceleration(elapsed,east,north,magnitude,angularSpeed,calibrationPose,
+                                SystemClock.elapsedRealtimeNanos());
                     }
                 }
             }
@@ -386,7 +388,11 @@ public final class LocationService extends Service {
         if (issue != null) { withdraw(name,issue,now); return; }
         if (!loc.hasAccuracy()) {
             policy.remove(name,now);nativeAltitude.remove(name);
-            if ("gps".equals(name)) { gnssAltitude.clear(); publication.clearGpsMotion(); }
+            if ("gps".equals(name)) {
+                gnssAltitude.clear();
+                publication.clearGpsMotion();
+                deadReckoning.forgetReference(name);
+            }
             return;
         }
         Selector.Fix f = new Selector.Fix(name, loc.getLatitude(), loc.getLongitude(), loc.getAccuracy(),
@@ -398,6 +404,7 @@ public final class LocationService extends Service {
                 if ("gps".equals(name)) {
                     gnssAltitude.clear();
                     publication.clearGpsMotion();
+                    deadReckoning.forgetReference(name);
                 }
             }
             return;

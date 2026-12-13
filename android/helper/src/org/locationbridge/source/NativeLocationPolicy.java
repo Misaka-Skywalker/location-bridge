@@ -7,10 +7,13 @@ import java.util.Map;
 final class NativeLocationPolicy {
     private static final long S=1_000_000_000L;
     private static final long GPS_MAX=10*S, FUSED_MAX=5*S;
+    private static final double DELIVERY_JITTER=0.25;
     private final Map<String,Selector.Fix> candidates=new HashMap<>();
     private final Map<String,Long> seen=new HashMap<>(), cutoffs=new HashMap<>();
     private final Map<String,String> sourceReasons=new HashMap<>();
     private Selector.Fix anchor;
+    private Selector.Fix previousGps;
+    private long gpsDeliveryDelay, previousGpsDeliveryDelay, fusedDeliveryDelay;
     private String current, previousSource;
     private static final class Challenge { int count; long first; }
     private final Map<String,Challenge> challenges = new HashMap<>();
@@ -36,6 +39,41 @@ final class NativeLocationPolicy {
     private static int priority(String source) { return "gps".equals(source)?0:"fused".equals(source)?1:2; }
     private static double distance(Selector.Fix a,Selector.Fix b) {
         return Selector.distanceMeters(a.latitude,a.longitude,b.latitude,b.longitude);
+    }
+    private double gpsDelayAdjustment(Selector.Fix gps, Selector.Fix fused) {
+        double extraDelay = (Math.min(gpsDeliveryDelay,previousGpsDeliveryDelay)-fusedDeliveryDelay)/(double)S;
+        if (agingRate<60 || extraDelay<=DELIVERY_JITTER || gpsDeliveryDelay>1_500_000_000L
+                || previousGps==null || gps.accuracy>25 || previousGps.accuracy>25
+                || fused.accuracy>50 || Math.abs(gps.latitude)>89) return 0;
+
+        double dt = (gps.elapsed-previousGps.elapsed)/(double)S;
+        double horizon = (fused.elapsed-gps.elapsed)/(double)S;
+        long receiptGap = (fused.elapsed+fusedDeliveryDelay)-(gps.elapsed+gpsDeliveryDelay);
+        if (dt<0.25 || dt>1.5 || horizon < -dt || horizon>2 || Math.abs(receiptGap)>S) return 0;
+        double measuredSpeed = distance(previousGps,gps)/dt;
+        double speedError = (gps.accuracy+previousGps.accuracy)/dt;
+        double speed = Math.min(agingRate-20,measuredSpeed-speedError);
+        // The adaptive rate includes up to 10 m/s of GNSS speed uncertainty.
+        if (speed<=0 || Math.abs(measuredSpeed-agingRate)>speedError+10) return 0;
+
+        // Allow the normal reporting phase between callbacks even when GPS is delivered late.
+        double phaseAdjustment = agingRate*(Math.max(0,horizon-extraDelay-1)-Math.max(0,horizon-1));
+        // Check the fused fix at its own measurement time using the GPS track.
+        double fraction = horizon/dt;
+        double lat = gps.latitude + (gps.latitude-previousGps.latitude)*fraction;
+        double lonStep = Math.IEEEremainder(gps.longitude-previousGps.longitude,360);
+        double lon = Math.IEEEremainder(gps.longitude + lonStep*fraction,360);
+        double residual = Selector.distanceMeters(lat,lon,fused.latitude,fused.longitude);
+        double gpsError = Math.abs(1+fraction)*gps.accuracy + Math.abs(fraction)*previousGps.accuracy;
+        // Error of linear projection under an 8 m/s² acceleration budget.
+        double referenceError = gpsError + 4*Math.abs(horizon*(dt+horizon));
+        if (referenceError>50) return 0;
+        // With a contradictory fix, keep the one-cycle allowance for callbacks
+        // arriving in reverse order, without awarding a delay advantage.
+        if (residual > 1.5*Math.hypot(fused.accuracy,referenceError)) return phaseAdjustment;
+
+        // Use the lower speed estimate and discount small delivery jitter.
+        return phaseAdjustment+speed*(extraDelay-DELIVERY_JITTER);
     }
     private static boolean plausible(Selector.Fix a,Selector.Fix b) {
         if (b.elapsed <= a.elapsed) return false;
@@ -113,11 +151,18 @@ final class NativeLocationPolicy {
                 recovery.last=f;
                 if (recovery.count<3 || f.elapsed-recovery.first<2*S) return reject(f.source,"reacquiring");
                 // Drop pre-loss candidates, then re-anchor to this unchanged fix.
-                candidates.clear(); current=null; anchor=null;
+                candidates.clear(); current=null; anchor=null; previousGps=null;
                 recoveries.clear();
             } else return reject(f.source,"jump");
         } else { recoveries.clear(); }
         Selector.Fix previous=candidates.put(f.source,f); sourceReasons.put(f.source,"eligible");
+        if ("gps".equals(f.source)) {
+            previousGps=previous;
+            previousGpsDeliveryDelay=gpsDeliveryDelay;
+            gpsDeliveryDelay=now-f.elapsed;
+        } else if ("fused".equals(f.source)) {
+            fusedDeliveryDelay=now-f.elapsed;
+        }
         if (selected==null) { activate(best(now)); return true; }
         if (f.source.equals(current)) {
             if (anchor==null || f.elapsed>anchor.elapsed) anchor=f;
@@ -133,6 +178,11 @@ final class NativeLocationPolicy {
         double delta=(f.elapsed-selected.elapsed)/(double)S;
         double incumbent=selected.accuracy+agingRate*Math.max(0,delta-1);
         double proposed=f.accuracy+agingRate*Math.max(0,-delta-1);
+        if ("fused".equals(f.source) && "gps".equals(selected.source)) {
+            incumbent+=gpsDelayAdjustment(selected,f);
+        } else if ("gps".equals(f.source) && "fused".equals(selected.source)) {
+            proposed+=gpsDelayAdjustment(f,selected);
+        }
         boolean primaryOverFallback = "network".equals(selected.source)
                 && ("gps".equals(f.source) || "fused".equals(f.source)) && f.accuracy <= 100;
         if (!("network".equals(f.source) && precise) && (primaryOverFallback || materiallyBetter(proposed,incumbent))) {
@@ -157,6 +207,7 @@ final class NativeLocationPolicy {
         if (!supported(source) || now<=0) return;
         cutoffs.put(source,Math.max(now,cutoffs.getOrDefault(source,0L)));
         candidates.remove(source); sourceReasons.put(source,"disabled");
+        if ("gps".equals(source)) previousGps=null;
         challenges.remove(source);
         recoveries.remove(source);
         if (source.equals(current)) current=null;

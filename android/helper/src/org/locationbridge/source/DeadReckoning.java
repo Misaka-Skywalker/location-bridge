@@ -63,6 +63,7 @@ final class DeadReckoning {
     private final ArrayDeque<Frame> history=new ArrayDeque<>();
     private final ArrayDeque<Position> positions=new ArrayDeque<>();
     private final InertialSpeedCheck speedCheck=new InertialSpeedCheck();
+    private final InertialBias bias=new InertialBias();
     private long velocityAidElapsed;
     private VelocityAid pendingAid;
     private long lastFrame, historyCutoff, lastDisturbance, coastedNanos;
@@ -83,12 +84,15 @@ final class DeadReckoning {
     synchronized boolean anchor(Selector.Fix gps,double speed,double speedAccuracy,double bearing,double bearingAccuracy,long now) {
         boolean stationary=Double.isFinite(speed) && speed>=0 && Double.isFinite(speedAccuracy)
                 && speedAccuracy>=0 && speed+2*speedAccuracy<=1;
-        if (gps==null || !"gps".equals(gps.source) || !Selector.valid(gps,now) || gps.timestamp<=0 || gps.sequence<=0
-                || gps.elapsed<=lastAcceptedAnchor || now-gps.elapsed>GNSS_FRESH || gps.accuracy>50 || Math.abs(gps.latitude)>85
+        if (gps==null || !"gps".equals(gps.source) || !Selector.valid(gps,now) || gps.elapsed<=lastAcceptedAnchor) return false;
+        if (gps.timestamp<=0 || gps.sequence<=0 || now-gps.elapsed>GNSS_FRESH || gps.accuracy>50 || Math.abs(gps.latitude)>85
                 || !Double.isFinite(speed) || speed<0 || speed>MAX_SPEED
                 || !Double.isFinite(speedAccuracy) || speedAccuracy<0 || speedAccuracy>5
                 || !stationary && (speed<1 || !Double.isFinite(bearing) || bearing<0 || bearing>=360
-                || !Double.isFinite(bearingAccuracy) || bearingAccuracy<0 || bearingAccuracy>15)) return false;
+                || !Double.isFinite(bearingAccuracy) || bearingAccuracy<0 || bearingAccuracy>15)) {
+            bias.forgetStationarity();
+            return false;
+        }
         if (gps.elapsed<=historyCutoff) return false;
         long cursor=gps.elapsed;
         for (Frame frame:history) {
@@ -113,12 +117,14 @@ final class DeadReckoning {
             if (frame.time>gps.elapsed && !integrate(frame,previous)) return false;
             previous=frame;
         }
+        bias.observeAnchor(gps,speed,speedAccuracy);
         if(next!=null) deviation=next;
         return true;
     }
     synchronized void forgetReference(String source) {
         speedCheck.forget(source);
         if ("fused".equals(source)) pendingAid=null;
+        if ("gps".equals(source)) bias.forgetStationarity();
     }
     synchronized void observeReference(Selector.Fix fix,double speed,double speedAccuracy,double bearing,
                                        double bearingAccuracy,long now) {
@@ -147,6 +153,10 @@ final class DeadReckoning {
     }
     synchronized boolean acceleration(long elapsed,double accelerationEast,double accelerationNorth,
                                       double accelerationMagnitude,double angularSpeed,long now) {
+        return acceleration(elapsed,accelerationEast,accelerationNorth,accelerationMagnitude,angularSpeed,null,now);
+    }
+    synchronized boolean acceleration(long elapsed,double accelerationEast,double accelerationNorth,
+                                      double accelerationMagnitude,double angularSpeed,float[] calibrationPose,long now) {
         if (elapsed<=0 || now<elapsed || now-elapsed>MAX_SENSOR_AGE || (lastFrame!=0 && elapsed<=lastFrame)) {
             invalidate("sensor_timing");return false;
         }
@@ -166,7 +176,9 @@ final class DeadReckoning {
             if (Math.abs(accelerationMagnitude-previous.magnitude)>=Math.max(MIN_ACCEL_NORM_CHANGE,ACCEL_NORM_JERK*dt))
                 lastDisturbance=elapsed;
         }
-        Frame frame=new Frame(elapsed,accelerationEast,accelerationNorth,accelerationMagnitude,
+        bias.observeSample(elapsed,accelerationEast,accelerationNorth,accelerationMagnitude,angularSpeed,calibrationPose);
+        // A delayed GNSS anchor replays the acceleration that was available at sampling time.
+        Frame frame=new Frame(elapsed,accelerationEast-bias.eastAt(elapsed),accelerationNorth-bias.northAt(elapsed),accelerationMagnitude,
                 lastDisturbance>0 && elapsed-lastDisturbance<DISTURBANCE_HOLD);
         lastFrame=elapsed;history.addLast(frame);
         while (history.size() > MAX_HISTORY_FRAMES || elapsed-history.peekFirst().time > HISTORY_WINDOW) {
@@ -305,6 +317,7 @@ final class DeadReckoning {
     synchronized void invalidate(String reason) {
         active=false;lastDisturbance=0;historyCutoff=Math.max(historyCutoff,lastFrame);history.clear();positions.clear();
         speedCheck.reset();velocityAidElapsed=0;pendingAid=null;
+        bias.clear();
         status=reason==null || reason.isEmpty()?"invalidated":reason;
     }
     synchronized void invalidate(String reason,long elapsedNanos) {

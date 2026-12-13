@@ -15,7 +15,7 @@ import org.json.JSONObject;
 final class NativeMotionSensors implements SensorEventListener {
     interface Listener {
         void onSample(long elapsedNanos, double eastMps2, double northMps2,
-                      double magnitudeMps2, double angularSpeedRadPerSecond);
+                      double magnitudeMps2, double angularSpeedRadPerSecond, float[] calibrationPose);
         void onInvalidated(String reason);
     }
     interface LogSink { void offer(String line); }
@@ -265,7 +265,7 @@ final class NativeMotionSensors implements SensorEventListener {
         }
         if (event.sensor!=acceleration) return;
         if(degradedRotation && !MotionSensorPolicy.magneticValid(magneticValues,magneticAccuracy,magneticTime,t)) { synchronized(lock) {orientations.clear();} invalidate("magnetic_unavailable");return; }
-        float[] current; double d, angularSpeed; String issue=null;
+        float[] current; double d, angularSpeed; boolean calibrationSupported; String issue=null;
         synchronized(lock) {
             String decision=accelerationGate.observe(t,reference.elapsedNanos(),now,reference.valid());
             if ("ignore".equals(decision)) return;
@@ -275,6 +275,7 @@ final class NativeMotionSensors implements SensorEventListener {
             angularSpeed=orientations.angularSpeedAt(t);
             if (issue==null && (current==null || rotationAccuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM)) issue="direction_unavailable";
             d=reference.declination();
+            calibrationSupported=!degradedRotation && !gravityFallback && "known".equals(headingAccuracy);
         }
         if (issue!=null) { invalidate(issue); return; }
         try {
@@ -287,7 +288,7 @@ final class NativeMotionSensors implements SensorEventListener {
             double[] horizontal=MotionTransform.horizontal(current,input,d);
             double magnitude=Math.hypot(Math.hypot(input[0],input[1]),input[2]);
             synchronized(lock) { samples++; state="active"; }
-            listener.onSample(t,horizontal[0],horizontal[1],magnitude,angularSpeed);
+            listener.onSample(t,horizontal[0],horizontal[1],magnitude,angularSpeed,calibrationSupported?current:null);
         } catch (IllegalArgumentException ex) { invalidate("invalid_acceleration"); }
     }
     double uncertaintyGrowthScale() { synchronized(lock) {return MotionSensorPolicy.uncertaintyGrowthScale(degradedRotation,gravityFallback,"known".equals(headingAccuracy));} }

@@ -22,9 +22,113 @@ public final class NativeLocationPolicyTest {
         System.out.println("cadence aging="+agingRate+" switches="+p.switchCount());
         check(p.switchCount()<=1,"equal quality staggered providers should not oscillate");
     }
+    private static Selector.Fix movingFix(String source, long time, double east, double north, double accuracy) {
+        double metersPerDegree = Math.PI * 6_371_000 / 180;
+        return fix(source,north/metersPerDegree,east/metersPerDegree,accuracy,time);
+    }
+
+    private static void delayedMovingReplay(double speed, double reportedSpeed, double fusedError,
+                                            boolean fusedFirst, String expected) {
+        NativeLocationPolicy policy = new NativeLocationPolicy();
+        policy.setAgingRate(reportedSpeed+2);
+        long start = 100*S;
+        for (int tick=0;tick<12;tick++) {
+            long now = start+tick*S;
+            Selector.Fix gps = movingFix("gps",now-800_000_000L,(tick-.8)*speed,5,5);
+            Selector.Fix fused = movingFix("fused",now,tick*speed,fusedError,35);
+            boolean reverseOrder = tick>0 && fusedFirst;
+            if (reverseOrder) check(policy.offer(fused,now),"earlier fused callback accepted");
+            check(policy.offer(gps,now),"delayed GPS accepted");
+            if (!reverseOrder) check(policy.offer(fused,now),"later fused callback accepted");
+            if (tick<2) check(policy.selected(now)==gps,"hold GPS through startup and first challenge");
+            else check(policy.selected(now)==("fused".equals(expected)?fused:gps),
+                    "delayed moving selection at "+speed+" m/s with "+fusedError+" m fused error");
+        }
+        check(policy.switchCount()==("fused".equals(expected)?1:0),"delayed moving selection is stable");
+    }
+
+    private static void delayedMovingOutage() {
+        NativeLocationPolicy policy = new NativeLocationPolicy();
+        policy.setAgingRate(252);
+        long start = 100*S;
+        for (int tick=0;tick<13;tick++) {
+            long now = start+tick*S;
+            Selector.Fix gps = movingFix("gps",now-800_000_000L,(tick-.8)*250,5,5);
+            check(policy.offer(gps,now),"GPS backup accepted during outage replay");
+            if (tick<4 || tick>=10) {
+                Selector.Fix fused = movingFix("fused",now,tick*250,35,35);
+                check(policy.offer(fused,now),"fused startup and recovery accepted");
+            }
+            String expected = tick<2 || (tick>=6 && tick<11) ? "gps" : "fused";
+            check(source(policy,now).equals(expected),"continuous selection through outage at tick "+tick);
+        }
+    }
+
+    private static void uncertainTrackReplay(long interval, double gpsAccuracy,
+                                              double fusedAccuracy, double fusedError) {
+        NativeLocationPolicy policy = new NativeLocationPolicy();
+        policy.setAgingRate(252);
+        long start = 100*S;
+        for (int tick=0;tick<12;tick++) {
+            long now = start+tick*interval;
+            double east = (now-start)/(double)S*250;
+            Selector.Fix gps = movingFix("gps",now-800_000_000L,east-200,5,gpsAccuracy);
+            Selector.Fix fused = movingFix("fused",now,east,fusedError,fusedAccuracy);
+            check(policy.offer(gps,now),"GPS accepted");
+            check(policy.offer(fused,now),"fused accepted");
+            check(policy.selected(now)==gps,"uncertain alignment cannot justify a delay preference");
+        }
+    }
+
+    private static void onTimePhaseReplay() {
+        NativeLocationPolicy policy = new NativeLocationPolicy();
+        policy.setAgingRate(252);
+        long start = 100*S;
+        for (int tick=0;tick<12;tick++) {
+            long gpsTime = start+tick*S;
+            long phase = (tick%2==0?600:900)*1_000_000L;
+            long fusedTime = gpsTime+phase;
+            Selector.Fix gps = movingFix("gps",gpsTime,tick*250,5,5);
+            Selector.Fix fused = movingFix("fused",fusedTime,(tick+phase/(double)S)*250,35,35);
+            check(policy.offer(gps,gpsTime),"on-time GPS accepted");
+            check(policy.offer(fused,fusedTime),"on-time fused accepted");
+            check(policy.selected(fusedTime)==gps,"irregular reporting phase is not delivery delay");
+        }
+        check(policy.switchCount()==0,"on-time providers retain incumbent");
+    }
+
+    private static void missedGpsUpdate() {
+        NativeLocationPolicy policy = new NativeLocationPolicy();
+        policy.setAgingRate(102);
+        long start = 100*S;
+        for (int i=0;i<=1;i++) {
+            long t=start+i*S;
+            check(policy.offer(movingFix("gps",t,i*100,5,5),t+800_000_000L),"late GPS");
+        }
+        // A full callback interval has already been missed. A poor projection
+        // must not cancel the age cost of the two-second-old GPS position.
+        for (int i=2;i<=3;i++) {
+            long t=start+i*S;
+            check(policy.offer(movingFix("fused",t,i*100,110,35),t),"fused update");
+        }
+        check(source(policy,start+3*S).equals("fused"),"age takes priority after a missed GPS update");
+    }
+
     public static void main(String[] args) {
         cadenceReplay(20);
         cadenceReplay(252);
+        delayedMovingReplay(250,250,35,false,"fused");
+        delayedMovingReplay(250,250,35,true,"fused");
+        delayedMovingReplay(100,100,35,false,"fused");
+        delayedMovingReplay(100,100,110,false,"gps");
+        delayedMovingReplay(100,100,110,true,"gps");
+        delayedMovingReplay(0,0,35,false,"gps");
+        delayedMovingReplay(0,250,35,false,"gps");
+        delayedMovingOutage();
+        uncertainTrackReplay(S/4,20,35,110);
+        uncertainTrackReplay(S,5,90,140);
+        onTimePhaseReplay();
+        missedGpsUpdate();
         long t=100*S;
         NativeLocationPolicy p=new NativeLocationPolicy();
         check(p.offer(fix("gps",30,104,10,t),t),"initial GPS accepted");
