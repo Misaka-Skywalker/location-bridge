@@ -19,7 +19,7 @@ Use an ARM64 phone running Android 12 or later and an iPad or iPhone for testing
 
 To send to several paired devices, select them together over Wi-Fi. You can disconnect devices individually.
 
-See [first-time setup and connection troubleshooting](docs/public/app-launch.md) for permissions, pairing and status checks.
+Disconnect before upgrading the helper. Update the Termux components in the final step of **Settings → Setup** before reconnecting. See [setup and troubleshooting](docs/public/app-launch.md) for pairing recovery after reinstalling Termux.
 
 ## Compatibility and limits
 

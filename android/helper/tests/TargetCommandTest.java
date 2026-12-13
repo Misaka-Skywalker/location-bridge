@@ -50,7 +50,15 @@ public final class TargetCommandTest {
             throw new AssertionError("Expected run missing on confirmed link test");
         if (Arrays.asList(TermuxCommand.TEST_AUTO.arguments(Collections.singletonList(first))).contains("--replace-run"))
             throw new AssertionError("Ordinary test must not stop a connection");
-        for (TermuxCommand c : Arrays.asList(TermuxCommand.USB, TermuxCommand.STOP, TermuxCommand.WIFI)) {
+        if (!Arrays.equals(TermuxCommand.STOP.arguments(Collections.singletonList(first), run),
+                new String[]{"stop","--udid",first,"--expected-run",run}))
+            throw new AssertionError("Targeted stop lost session guard");
+        if (!Arrays.equals(TermuxCommand.STOP.arguments(Collections.emptyList(), run),
+                new String[]{"stop","--expected-run",run}))
+            throw new AssertionError("Whole-session stop lost session guard");
+        try { TermuxCommand.STOP.arguments(Collections.emptyList(),"run-x"); throw new AssertionError("Invalid stop guard"); }
+        catch (IllegalArgumentException expected) { }
+        for (TermuxCommand c : Arrays.asList(TermuxCommand.USB, TermuxCommand.STATUS, TermuxCommand.WIFI)) {
             try { c.arguments(Collections.singletonList(first),run); throw new AssertionError("Non-test replacement"); }
             catch (IllegalArgumentException expected) { }
         }

@@ -10,6 +10,35 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'android/repo'))
 import bridge_status as bs
 
 class BridgeStatusTests(unittest.TestCase):
+    def test_fix_age_tracks_only_the_last_successful_send(self):
+        info = {'run_id': 'current', 'mode': 'fusion', 'transport': 'wifi'}
+        worker = dict(run_id='current', updated_monotonic=100, connected=True, state='running',
+                      last_sequence=10, last_source='fused', last_sample_monotonic=94)
+        latest = dict(run_id='current', sequence=11, source='gps', received_monotonic=100,
+                      age_at_receive_ms=0)
+        view = bs.make_status(info, worker, latest, phase='connecting', issue='none', now=100, utc_ms=1000)
+        self.assertEqual((view['last_sequence'], view['source'], view['fix_age_ms']), (10, 'fused', 6000))
+        self.assertNotIn('正在发送', bs.brief(view))
+        without_input = bs.make_status(info, worker, None, phase='connecting', issue='none', now=100, utc_ms=1000)
+        self.assertEqual(without_input['fix_age_ms'], 6000)
+
+    def test_legacy_fix_age_requires_the_same_run_sequence_and_source(self):
+        info = {'run_id': 'current', 'mode': 'fusion', 'transport': 'wifi'}
+        worker = dict(run_id='current', updated_monotonic=100, connected=True, state='running',
+                      last_sequence=10, last_source='gps')
+        fix = dict(run_id='current', sequence=10, source='gps', received_monotonic=99, age_at_receive_ms=500)
+
+        def status_age(sample, state=worker):
+            return bs.make_status(info, state, sample, phase='connecting', issue='none',
+                                  now=100, utc_ms=1000)['fix_age_ms']
+
+        self.assertEqual(status_age(fix), 1500)
+        for change in ({'run_id': 'other'}, {'sequence': 11}, {'source': 'network'}):
+            with self.subTest(change=change):
+                self.assertIsNone(status_age(dict(fix, **change)))
+        self.assertIsNone(status_age(fix, dict(worker, last_sequence=None)))
+        self.assertIsNone(status_age(fix, dict(worker, updated_monotonic=90)))
+
     def test_group_count_requires_current_and_coherent_worker_state(self):
         info={'run_id':'example','mode':'fusion','transport':'wifi'}
         worker=dict(run_id='example',updated_monotonic=10,connected=True,state='running',target_count=3,connected_count=2)

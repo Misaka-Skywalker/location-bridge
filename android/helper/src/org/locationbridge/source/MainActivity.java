@@ -106,7 +106,7 @@ public final class MainActivity extends Activity {
     }
     private boolean validBridgeStart() {
         String token = getSharedPreferences(PREFS, MODE_PRIVATE).getString(TOKEN, null);
-        if (!AuthProtocol.isHex64(token)) return false;
+        if (!AuthProtocol.isHex64(token) || SetupRunner.rePairActive(this)) return false;
         try {
             return new AuthProtocol(token).verifyStart(bridgeDeadline, SystemClock.elapsedRealtime(), bridgeAuth);
         } catch (Exception e) { return false; }
@@ -128,7 +128,8 @@ public final class MainActivity extends Activity {
         if (getSharedPreferences(PREFS, MODE_PRIVATE).contains(TOKEN)) {
             candidateToken = null;
             returnToSetupAfterCandidate = true;
-            Toast.makeText(this, Language.tr("已完成配对，不会更换当前密钥"), Toast.LENGTH_LONG).show();
+            if (SetupRunner.rePairActive(this)) SetupRunner.offerRePairKey(this, offered);
+            else Toast.makeText(this, Language.tr("已完成配对，不会更换当前密钥"), Toast.LENGTH_LONG).show();
         } else if (AuthProtocol.isHex64(offered)) {
             candidateToken = offered;
         } else {
@@ -158,10 +159,13 @@ public final class MainActivity extends Activity {
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         if (preferences.contains(TOKEN)) {
             candidateToken = null;
-            new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
+            android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
                     .setTitle(Language.tr("Termux 配对信息"))
                     .setMessage(pairingFingerprint(preferences.getString(TOKEN,null),true))
-                    .setNegativeButton(Language.tr("返回"),null).show();
+                    .setNegativeButton(Language.tr("返回"), null);
+            if (AuthProtocol.isHex64(preferences.getString(TOKEN, null)))
+                dialog.setPositiveButton(setupText(SetupText.Key.LOCAL_REPAIR), (d, w) -> openSetup(true));
+            dialog.show();
         } else if (candidateToken == null) {
             Toast.makeText(this, Language.tr("请先从 Termux 发起配对"), Toast.LENGTH_LONG).show();
         } else {
@@ -246,7 +250,13 @@ public final class MainActivity extends Activity {
     }
     private String setupText(SetupText.Key key) { return SetupText.get(Language.code(),key); }
     private void openPairDevice() { startActivity(new Intent(this,PairDeviceActivity.class)); }
-    private void openSetup() { getSharedPreferences("setup_wizard",MODE_PRIVATE).edit().putBoolean("active",true).apply(); startActivity(new Intent(this,SetupActivity.class)); }
+    private void openSetup() { openSetup(false); }
+    private void openSetup(boolean components) {
+        getSharedPreferences("setup_wizard",MODE_PRIVATE).edit().putBoolean("active",true).apply();
+        Intent intent = new Intent(this, SetupActivity.class);
+        if (components) intent.putExtra(SetupActivity.OPEN_COMPONENTS, true);
+        startActivity(intent);
+    }
     private void openTermux() {
         Intent terminal=getPackageManager().getLaunchIntentForPackage("com.termux");
         if(terminal!=null) startActivity(terminal);
@@ -286,8 +296,8 @@ public final class MainActivity extends Activity {
     private void launchBridge(TermuxCommand command, java.util.List<String> ids) {
         launchBridge(command, ids, null);
     }
-    private void launchBridge(TermuxCommand command, java.util.List<String> ids, String replaceRun) {
-        String error=ids==null ? TermuxBridge.launch(this,command) : TermuxBridge.launch(this,command,ids,replaceRun);
+    private void launchBridge(TermuxCommand command, java.util.List<String> ids, String expectedRun) {
+        String error=TermuxBridge.launch(this,command,ids==null ? java.util.Collections.emptyList() : ids,expectedRun);
         if(error!=null) Toast.makeText(this,Language.tr(error.equals("busy")?"启动请求已发送，请稍候":error.equals("permission_required")?"请授予 Termux 命令权限":error.equals("missing_termux")?"请先安装 Termux":"无法调用 Termux，请检查启动设置"),Toast.LENGTH_LONG).show();
         updateStatus();
     }
@@ -354,19 +364,26 @@ public final class MainActivity extends Activity {
                 if(TargetPickerPolicy.stoppable(device.state)) stoppable.add(device);
                 if(command!=TermuxCommand.STOP && TargetPickerPolicy.supports(command.transport().toUpperCase(Locale.ROOT),device.usb,device.wifi)) choices.add(device);
             }
-            if(command==TermuxCommand.STOP) { showStopTargets(stoppable); return; }
             JSONObject snapshot=BridgeStatusReceiver.snapshot(this);
             String phase=snapshot.optString("phase");
             boolean legacyActive=snapshot.optBoolean("fresh") && (phase.equals("connecting") || phase.equals("connected") || phase.equals("reconnecting") || phase.equals("stopping"));
+            if(command==TermuxCommand.STOP) {
+                if(activeRun==null && stoppable.isEmpty() && !legacyActive) {
+                    pickerDialog=pickerBuilder().setMessage(pickerText(TargetPickerText.Key.NO_ACTIVE))
+                        .setPositiveButton(pickerText(TargetPickerText.Key.RETRY),(d,w)->queryTargets(command))
+                        .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
+                } else showStopTargets(stoppable,activeRun);
+                return;
+            }
             if (command.isTest() && activeRun == null && (!active.isEmpty() || legacyActive)) {
                 pickerDialog=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.LINK_TEST))
                     .setMessage(LinkTestText.legacy(Language.code()))
-                    .setPositiveButton(pickerText(TargetPickerText.Key.MANAGE),(d,w)->showStopTargets(stoppable))
+                    .setPositiveButton(pickerText(TargetPickerText.Key.MANAGE),(d,w)->showStopTargets(stoppable,activeRun))
                     .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
                 return;
             }
             if(!command.isTest() && (activeRun!=null || !active.isEmpty() || legacyActive)) {
-                showActiveTargets(active,stoppable,legacyActive?phase:null); return;
+                showActiveTargets(active,stoppable,legacyActive?phase:null,activeRun); return;
             }
             if(choices.isEmpty()) {
                 pickerDialog=pickerBuilder().setMessage(pickerText(TargetPickerText.Key.EMPTY))
@@ -440,7 +457,7 @@ public final class MainActivity extends Activity {
             }
         }
     }
-    private void showActiveTargets(ArrayList<TargetDirectory.Device> active,ArrayList<TargetDirectory.Device> stoppable,String legacyPhase) {
+    private void showActiveTargets(ArrayList<TargetDirectory.Device> active,ArrayList<TargetDirectory.Device> stoppable,String legacyPhase,String activeRun) {
         String[] labels=new String[active.size()]; fillTargetLabels(active,labels);
         StringBuilder message=new StringBuilder();
         for(String label:labels) message.append(label).append("\n");
@@ -452,17 +469,17 @@ public final class MainActivity extends Activity {
         message.append(pickerText(TargetPickerText.Key.ACTIVE_HINT));
         pickerDialog=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.ACTIVE_TITLE))
             .setMessage(message.toString())
-            .setPositiveButton(pickerText(TargetPickerText.Key.MANAGE),(d,w)->showStopTargets(stoppable))
+            .setPositiveButton(pickerText(TargetPickerText.Key.MANAGE),(d,w)->showStopTargets(stoppable,activeRun))
             .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null).show();
     }
-    private void showStopTargets(ArrayList<TargetDirectory.Device> choices) {
+    private void showStopTargets(ArrayList<TargetDirectory.Device> choices,String activeRun) {
         String[] labels=new String[choices.size()];
         fillTargetLabels(choices,labels);
         android.app.AlertDialog.Builder builder=pickerBuilder().setTitle(pickerText(TargetPickerText.Key.STOP_TITLE))
-            .setNeutralButton(pickerText(TargetPickerText.Key.STOP_ALL),(d,w)->launchBridge(TermuxCommand.STOP,null))
+            .setNeutralButton(pickerText(TargetPickerText.Key.STOP_ALL),(d,w)->launchBridge(TermuxCommand.STOP,null,activeRun))
             .setNegativeButton(pickerText(TargetPickerText.Key.CANCEL),null);
-        if(labels.length>1) builder.setItems(labels,(d,index)->launchBridge(TermuxCommand.STOP,java.util.Collections.singletonList(choices.get(index).id)));
-        else if(labels.length==1) builder.setMessage(labels[0]).setPositiveButton(pickerText(TargetPickerText.Key.STOP_ONE),(d,w)->launchBridge(TermuxCommand.STOP,java.util.Collections.singletonList(choices.get(0).id)));
+        if(labels.length>1) builder.setItems(labels,(d,index)->launchBridge(TermuxCommand.STOP,java.util.Collections.singletonList(choices.get(index).id),activeRun));
+        else if(labels.length==1) builder.setMessage(labels[0]).setPositiveButton(pickerText(TargetPickerText.Key.STOP_ONE),(d,w)->launchBridge(TermuxCommand.STOP,java.util.Collections.singletonList(choices.get(0).id),activeRun));
         else builder.setMessage(pickerText(TargetPickerText.Key.NO_ACTIVE));
         pickerDialog=builder.show();
     }

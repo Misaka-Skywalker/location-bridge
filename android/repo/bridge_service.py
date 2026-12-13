@@ -30,6 +30,7 @@ APP = TASK / 'service'
 NEMO_CONNECT_TIMEOUT = 60
 REPLACE_STOP_TIMEOUT = 50
 REPLACE_FAILED = 30
+STOP_SESSION_CHANGED = 31
 RUN_ID = re.compile(r'run-[0-9a-f]{32}')
 
 
@@ -230,6 +231,34 @@ def target_store():
     return APP / 'target-clear'
 
 
+def remove_session_fix(session):
+    # A kill between writing and renaming an atomic_json file can leave its temporary copy.
+    try:
+        (session / 'fix.json').unlink(missing_ok=True)
+        for path in session.glob('.fix.json.*'):
+            if re.fullmatch(r'\.fix\.json\.[0-9a-f]{32}', path.name):
+                path.unlink(missing_ok=True)
+    except OSError:
+        print('未能删除会话的临时定位文件，下次启动时将重试。', file=sys.stderr)
+
+
+def prune_abandoned_fixes():
+    """Called only while holding the service lock, including for pre-lease runs."""
+    for session in APP.glob('run-*'):
+        if not RUN_ID.fullmatch(session.name) or session.is_symlink() or not session.is_dir():
+            continue
+        try:
+            with (session / 'supervisor.lock').open('rb') as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                remove_session_fix(session)
+        except FileNotFoundError:
+            remove_session_fix(session)
+        except BlockingIOError:
+            continue
+        except OSError:
+            print('无法检查旧会话的临时定位文件，下次启动时将重试。', file=sys.stderr)
+
+
 def legacy_pending_targets(info):
     if not info or info.get('clear_tracking') is True:
         return set()
@@ -354,6 +383,7 @@ def worker_launcher(bind, env):
 
 
 def describe_worker(state, fix, now, collector=None):
+    from bridge_status import last_fix_age_ms
     labels = {'waiting':'等待中', 'running':'运行中', 'stale':'样本过期',
               'reconnecting':'正在重连', 'stopped':'已停止', 'error':'错误'}
     state_label = labels.get(state.get('state'), '未知')
@@ -363,20 +393,13 @@ def describe_worker(state, fix, now, collector=None):
     clear = '待确认' if pending is True else '无待清除' if pending is False else '未知'
     seq = state.get('last_sequence')
     seq_text = str(seq) if isinstance(seq, int) and not isinstance(seq, bool) else '无'
-    age = '未知'
-    if isinstance(fix, dict):
-        try:
-            seconds = fix_age_seconds(fix, now)
-            if math.isfinite(seconds) and seconds >= 0: age = f'{seconds:.1f}秒'
-        except (KeyError, TypeError, ValueError): pass
+    age_ms = last_fix_age_ms(state, fix, now)
+    age = '未知' if age_ms is None else f'{age_ms / 1000:.1f}秒'
     error = state.get('last_error')
     source = state.get('last_source')
     accuracy = state.get('last_accuracy_m')
     sources = ('gps', 'network', 'fused', 'test', 'inertial', 'ble_lns')
-    if source not in sources:
-        source = fix.get('source') if isinstance(fix, dict) else None
-        accuracy = fix.get('accuracy_m') if isinstance(fix, dict) else None
-    if source not in sources: source = '未知'
+    if source not in sources: source, accuracy = '未知', None
     if source == 'ble_lns': source = '外部定位'
     if isinstance(accuracy, bool) or not isinstance(accuracy, (int, float)) or not math.isfinite(accuracy) or accuracy < 0:
         accuracy_text = '未知'
@@ -490,9 +513,12 @@ def status():
     return int(busy)
 
 
-def stop(udids=None):
+def stop(udids=None, expected_run=None):
     with selection_lock():
         info = current()
+        if expected_run is not None and (not info or info['run_id'] != expected_run):
+            print('桥接会话已变化，请重新选择要断开的设备。', file=sys.stderr)
+            return STOP_SESSION_CHANGED
         locked = running()
         alive = bool(info and locked and active_supervisor(info))
         if locked and not alive:
@@ -526,7 +552,7 @@ def stop(udids=None):
         if not alive or (all(markers) and not wait_for_run):
             if any(marker.get('phase') != 'stopped' or marker.get('clear_pending') is not False
                    for marker in markers):
-                print('停止后尚未确认已成功清除目标设备的模拟位置。', file=sys.stderr)
+                print('无法确认模拟位置清除命令是否送达，请检查目标设备。', file=sys.stderr)
                 return 1
             print('停止请求已完成。')
             if wait_for_run and same_run:
@@ -549,6 +575,16 @@ def replacement_error(message):
     return REPLACE_FAILED
 
 
+def check_replacement_cleanup(info):
+    targets = bridge_group.target_sessions(info)
+    for directory in {Path(info['session_dir']), *targets.values()}:
+        marker = bridge_group.run_record(directory / 'final.status.json', info['run_id'])
+        if marker.get('phase') not in ('stopped', 'error') or marker.get('clear_pending') is not False:
+            raise ValueError('旧桥接的模拟位置清除状态待确认，无法开始链路测试。')
+    if any(bridge_group.clear_pending(target_store(), udid) for udid in targets):
+        raise ValueError('有设备的模拟位置清除状态待确认，无法开始链路测试。')
+
+
 def prepare_replacement(run_id):
     """Stop the confirmed session and wait for its workers to clear and exit."""
     deadline = elapsed_time() + REPLACE_STOP_TIMEOUT
@@ -564,11 +600,7 @@ def prepare_replacement(run_id):
                 if alive:
                     raise ValueError('桥接环境正被占用，请稍后重新选择测试设备。')
             if not alive:
-                directories = {session, *bridge_group.target_sessions(info).values()}
-                for directory in directories:
-                    marker = bridge_group.run_record(directory / 'final.status.json', run_id)
-                    if marker.get('phase') not in ('stopped', 'error') or marker.get('clear_pending') is not False:
-                        raise ValueError('尚未确认旧桥接的模拟位置已清除，无法开始链路测试。')
+                check_replacement_cleanup(info)
                 return
             if not requested:
                 bridge_group.request_stop(session, run_id)
@@ -753,20 +785,20 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
     order = FusionOrder()
     last_revocation = None
     current_source = None
-    current_token = None
+    held_external = None
     published = {}
     active_session = None
     native_sequence = -1
     measured_sources = ('gps', 'fused', 'network')
     def revoke(reason):
-        nonlocal last_revocation, current_source, current_token
+        nonlocal last_revocation, current_source, held_external
         # Retain one tombstone until a new sample is accepted; never extend its age.
         if last_revocation != reason:
             atomic_json(session / 'fix.json', {'run_id':run_id, 'unavailable':True, 'reason':reason})
             last_revocation = reason
         if current_source is not None: published.pop(current_source, None)
         current_source = None
-        current_token = None
+        held_external = None
     while not done.is_set():
         record = {'run_id':run_id, 'helper_error':None, 'providers':{}}
         started = elapsed_time()
@@ -779,6 +811,7 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
             session_id = raw.get('session_id')
             if active_session != session_id:
                 published.clear()
+                held_external = None
                 native_sequence = -1
             active_session = session_id
             native_token = token
@@ -787,19 +820,29 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
                                      and type(native_token[1]) is int and native_token[1] > native_sequence)
             if native_sequence_newer: native_sequence = native_token[1]
             stamp = raw['sample']['elapsed_realtime_nanos'] if fix is not None else None
-            # Native measured fixes keep their priority. A fresh external
-            # measurement can cover gaps before resorting to dead reckoning.
-            if raw.get('running') and raw.get('external') is not None and (fix is None or fix['source'] == 'inertial'):
+            # Check eligibility even while a phone measurement has priority.
+            # Only an uninterrupted, unchanged BLE observation can resume.
+            external = raw.get('external')
+            external_fix = external_token = None
+            resume_external = False
+            if raw.get('running') and external is not None:
                 try:
                     external_fix, external_token = parse_external_bridge_fix(
-                        raw['external'], run_id, sequence + 1, now_utc_s=time.time(), now_boottime_s=now)
+                        external, run_id, sequence + 1, now_utc_s=time.time(), now_boottime_s=now)
                 except (ValueError, OverflowError):
-                    external_fix = None
-                if external_fix is not None:
-                    external_stamp = external_fix['elapsed_realtime_nanos']
-                    if (external_token == current_token or external_token not in seen
-                            and order.newer(external_fix['source'], external_stamp)):
-                        fix, token, stamp = external_fix, external_token, external_stamp
+                    pass
+            if held_external:
+                held_token, held_sample, held_fix = held_external
+                if external_fix is None or external_token != held_token or external['sample'] != held_sample:
+                    held_external = None
+            if external_fix is not None and (fix is None or fix['source'] == 'inertial'):
+                external_stamp = external_fix['elapsed_realtime_nanos']
+                if held_external:
+                    resume_external = current_source != external_fix['source']
+                    fix = dict(held_fix, sequence=sequence + 1)
+                    token, stamp = external_token, external_stamp
+                elif external_token not in seen and order.newer(external_fix['source'], external_stamp):
+                    fix, token, stamp = external_fix, external_token, external_stamp
             # Only protocol metadata is persisted here; actual positions stay in fix.json.
             record['providers'] = raw.get('providers', {})
             selection = raw.get('selection')
@@ -816,7 +859,7 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
                 revoke(record['helper_error'])
             else:
                 source = fix['source']
-                accepted = token not in seen and order.accept(source, stamp)
+                accepted = resume_external or (token not in seen and order.accept(source, stamp))
                 if (not accepted and source in measured_sources and source in published
                         and current_source is not None and current_source != source
                         and token == native_token and native_sequence_newer and token not in seen):
@@ -831,14 +874,17 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
                         accepted = True
                 if accepted:
                     sequence += 1
-                    seen.add(token)
-                    recent.append(token)
-                    if len(recent) > 256: seen.discard(recent.popleft())
+                    if not resume_external:
+                        seen.add(token)
+                        recent.append(token)
+                        if len(recent) > 256: seen.discard(recent.popleft())
                     atomic_json(session / 'fix.json', fix)
                     last_revocation = None
-                    current_source, current_token = source, token
+                    current_source = source
                     if source in measured_sources:
                         published[source] = (stamp, fix.copy())
+                    elif source == 'ble_lns':
+                        held_external = (token, external['sample'].copy(), fix.copy())
                 elif current_source != source:
                     # A superseded or withdrawn sample cannot restore forwarding.
                     revoke('no_fresh_sample')
@@ -1183,6 +1229,7 @@ async def supervise(args, info):
             if not await bridge_group.finish_worker(worker):
                 final_phase = 'error'; status_issue = 'worker_error'
                 set_state('清理超时，已结束工作进程。')
+        remove_session_fix(session)
         await close_usb()
         if helper_deadline is not None:
             # Unactivated launch expires on Android's boot clock, even if its
@@ -1249,15 +1296,18 @@ def main():
     start.add_argument('--replace-run', help='开始尼莫点测试前，先停止当前已确认的桥接会话')
     stop_command = sub.add_parser('stop')
     stop_command.add_argument('--udid', action='append', help='仅停止指定目标设备；省略时停止全部设备')
+    stop_command.add_argument('--expected-run', help='仅在当前会话 ID 与选择设备时一致时停止')
     sub.add_parser('status')
     args = parser.parse_args()
     if args.command == 'status': return status()
     if args.command == 'stop':
+        if args.expected_run is not None and not RUN_ID.fullmatch(args.expected_run):
+            stop_command.error('expected-run 必须为有效的会话 ID。')
         try:
             ids = selected_udids(args.udid) if args.udid else None
         except ValueError as exc:
             stop_command.error(str(exc))
-        return stop(ids)
+        return stop(ids, args.expected_run)
     if args.route and (args.mode != 'test' or not args.udid):
         start.error('使用尼莫点测试路线时，需同时指定 test 模式与目标设备。')
     if args.replace_run is not None and (args.route != 'nemo' or not RUN_ID.fullmatch(args.replace_run)):
@@ -1295,7 +1345,7 @@ def main():
                 # Another caller could have acquired the service lock and
                 # published a new run while the previous one was clearing.
                 try:
-                    replacement_run(args.replace_run)
+                    check_replacement_cleanup(replacement_run(args.replace_run))
                 except ValueError as exc:
                     return replacement_error(exc)
             try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1314,6 +1364,7 @@ def main():
                 print(message)
                 print(message, file=sys.stderr)
                 return 1
+            prune_abandoned_fixes()
             target_store().mkdir(mode=0o700, exist_ok=True)
             preserve_legacy_cleanup(current())
             run_id = 'run-' + uuid.uuid4().hex

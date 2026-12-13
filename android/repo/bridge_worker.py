@@ -121,7 +121,8 @@ class Status:
     def __init__(self, directory, run_id, pending=True):
         self.path = directory / 'worker.state.json'
         self.data = dict(run_id=run_id, state='waiting', updated_monotonic=0, connected=False,
-                         last_sequence=None, last_source=None, last_accuracy_m=None, last_accuracy_kind=None, last_prediction_age_ms=None, clear_pending=pending, last_error=None)
+                         last_sequence=None, last_source=None, last_accuracy_m=None, last_accuracy_kind=None,
+                         last_prediction_age_ms=None, last_sample_monotonic=None, clear_pending=pending, last_error=None)
         self._last_write = float('-inf')
         self.write()
 
@@ -270,20 +271,42 @@ async def work_session(args, status, stop, stopping):
             logging.warning('%s failed: %s', name, type(exc).__name__)
             return False
 
-    def set_pending(pending, **changes):
+    def set_pending(pending):
         if pending != status.data['clear_pending']:
             write_clear_pending(args.target_dir, args.identifier, pending)
-        status.write(clear_pending=pending, **changes)
+        status.write(clear_pending=pending)
 
-    async def clear(location):
-        await bounded(location.clear(), 5)
+    def transport_open():
+        # In the pinned DTX version, _closed changes when shutdown starts.
+        # wait_disconnected() only completes after the stream has been closed.
+        return userspace_tunnel.USERSPACE_ACTIVE and not dvt.dtx._closed
+
+    def require_transport():
+        if not transport_open():
+            raise ConnectionError('location transport closed')
+
+    async def send_clear():
+        require_transport()
+        await location.clear()
+
+    async def clear():
+        nonlocal can_clear
+        # A failed or interrupted clear can only be retried on a new connection.
+        can_clear = False
+        await bounded(send_clear(), 5)
+        require_transport()
+        # stopLocationSimulation has no reply. Keep the obligation on any
+        # observed disconnect during the send or the settling period.
         await asyncio.sleep(0.5)
+        require_transport()
         set_pending(False)
+        can_clear = True
 
     try:
         while not stopping():
             tunnel = userspace_tunnel.UserspaceRsdTunnel(serial=args.identifier, autopair=False, remotepairing_fallback=False)
             dvt = location = None
+            can_clear = False
             first_error = None
             try:
                 status.write(state='reconnecting' if backoff > 2 else 'waiting', connected=False)
@@ -299,52 +322,49 @@ async def work_session(args, status, stop, stopping):
                 location = LocationSimulation(dvt)
                 await interruptible(location.__aenter__(), 15)
                 # Clear first even if the previous process/transport died unexpectedly.
-                await clear(location)
-                status.write(connected=True, state='waiting')
+                await clear()
+                status.write(connected=True, state='waiting', last_error=None)
                 applied_sequence = None
                 while not stopping():
-                    if not userspace_tunnel.USERSPACE_ACTIVE:
-                        raise ConnectionError('tunnel closed')
+                    require_transport()
                     present, raw_fix = read_fix(fix_file)
                     fix = validate_fix(raw_fix, args.run_id, args.mode, elapsed_time())
                     if fix is None:
-                        if status.data['clear_pending']:
-                            await clear(location)
                         status.write(state='stale' if present else 'waiting', last_error=None)
+                        if status.data['clear_pending']:
+                            await clear()
                     else:
                         seq, lat, lon = fix
                         if applied_sequence is None or seq > applied_sequence:
                             # Durable write precedes any call which might inject a position.
-                            set_pending(True, state='running', last_error=None)
-                            if validate_fix(raw_fix, args.run_id, args.mode, elapsed_time()) is None:
-                                await clear(location)
+                            set_pending(True)
+                            source = raw_fix['source']
+                            sample_time = raw_fix['received_monotonic'] - raw_fix['age_at_receive_ms'] / 1000
+                            if source in ('inertial', 'ble_lns'):
+                                sample_time = min(sample_time, raw_fix['elapsed_realtime_nanos'] / 1e9)
+                            expires = sample_time + SOURCE_MAX_AGE.get(source, MAX_AGE)
+                            set_timeout = expires - elapsed_time()
+                            if set_timeout <= 0:
                                 status.write(state='stale')
+                                await clear()
                             else:
-                                now = elapsed_time()
-                                max_age = SOURCE_MAX_AGE.get(raw_fix['source'], MAX_AGE)
-                                aged = now - raw_fix['received_monotonic'] + raw_fix['age_at_receive_ms'] / 1000
-                                set_timeout = max_age - aged
-                                if raw_fix['source'] in ('inertial', 'ble_lns'):
-                                    observed_age = now - raw_fix['elapsed_realtime_nanos'] / 1e9
-                                    set_timeout = min(set_timeout, max_age - observed_age)
-                                if set_timeout <= 0:
-                                    await clear(location)
-                                    status.write(state='stale')
-                                    continue
                                 await interruptible(location.set(lat, lon), set_timeout)
                                 applied_sequence = seq
+                                expired = elapsed_time() >= expires
+                                connected = transport_open()
                                 receipt = {}
                                 if (args.mode == 'test' and raw_fix.get('route') == 'nemo'
                                         and (status.data['last_sequence'] is None or seq > status.data['last_sequence'])):
                                     receipt['test_ack_count'] = status.data.get('test_ack_count', 0) + 1
-                                status.write(last_sequence=seq, last_source=raw_fix['source'],
+                                state = ('stale' if expired else 'running') if connected else 'reconnecting'
+                                status.write(last_sequence=seq, last_source=source, last_sample_monotonic=sample_time,
                                              last_accuracy_m=raw_fix['accuracy_m'],
                                              last_accuracy_kind=raw_fix.get('accuracy_kind'),
-                                             last_prediction_age_ms=raw_fix.get('prediction_age_ms'), state='running',
-                                             **receipt)
-                                if validate_fix(raw_fix, args.run_id, args.mode, elapsed_time()) is None:
-                                    await clear(location)
-                                    status.write(state='stale')
+                                             last_prediction_age_ms=raw_fix.get('prediction_age_ms'), state=state,
+                                             connected=connected, last_error=None, **receipt)
+                                require_transport()
+                                if expired:
+                                    await clear()
                                 backoff = 2
                         elif status.data['clear_pending']:
                             status.write(state='running')
@@ -361,14 +381,16 @@ async def work_session(args, status, stop, stopping):
             except Exception as exc:
                 first_error = type(exc).__name__
                 logging.warning('connection cycle failed: %s', first_error)
+                status.write(state='reconnecting', connected=False, last_error=first_error)
             finally:
                 userspace_tunnel._create_no_root_tunnel_provider = initial_provider
                 if location is not None:
-                    try:
-                        await clear(location)
-                    except Exception as exc:
-                        first_error = first_error or type(exc).__name__
-                        logging.warning('clear failed: %s', type(exc).__name__)
+                    if can_clear and status.data['clear_pending']:
+                        try:
+                            await clear()
+                        except Exception as exc:
+                            first_error = first_error or type(exc).__name__
+                            logging.warning('clear failed: %s', type(exc).__name__)
                     if not await cleanup_step('location close', location.__aexit__(None, None, None)):
                         first_error = first_error or 'LocationCloseError'
                 if dvt is not None and not await cleanup_step('DVT close', dvt.__aexit__(None, None, None)):

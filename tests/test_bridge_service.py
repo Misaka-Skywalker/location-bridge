@@ -130,18 +130,22 @@ class StatusTests(unittest.TestCase):
         text = service.describe_worker({}, None, 12)
         self.assertIn('清除：未知', text)
         self.assertNotIn('经纬', text)
-        text = service.describe_worker({'connected':True,'state':'running','clear_pending':False,'last_sequence':4}, {'received_monotonic':10,'age_at_receive_ms':45}, 12)
+        text = service.describe_worker(
+            {'run_id':'run','connected':True,'state':'running','clear_pending':False,'last_sequence':4,'last_source':'gps'},
+            {'run_id':'run','sequence':4,'source':'gps','received_monotonic':10,'age_at_receive_ms':45}, 12)
         self.assertIn('已连接', text)
         self.assertIn('2.0秒', text)
         self.assertIn('序号：4', text)
 
     def test_status_prefers_applied_provider_and_sanitized_errors(self):
-        state = {'last_source':'network','last_accuracy_m':24.0}
-        fix = {'source':'gps','accuracy_m':3, 'received_monotonic':10, 'age_at_receive_ms':0, 'latitude':30.7}
+        state = {'last_source':'network','last_accuracy_m':24.0,'last_sequence':5,'last_sample_monotonic':8}
+        fix = {'sequence':6,'source':'gps','accuracy_m':3, 'received_monotonic':10, 'age_at_receive_ms':0, 'latitude':30.7}
         status = {'providers': {'gps': {'error':'timeout'}}}
         text = service.describe_worker(state, fix, 11, status)
         self.assertIn('来源：network', text)
         self.assertIn('精度：24.0米', text)
+        self.assertIn('样本估计年龄：3.0秒', text)
+        self.assertIn('来源：未知', service.describe_worker({}, fix, 11))
         self.assertIn('gps:timeout', text)
         self.assertNotIn('30.7', text)
 
@@ -238,15 +242,18 @@ status('stopped', False)
                 self.assertEqual(pointer['transport'], 'wifi')
                 self.assertEqual({json.loads(path.read_text())['run_id'] for path in seen}, {pointer['run_id']})
                 self.assertEqual(states(), {first: 'connected', second: 'connected'})
-                stop = subprocess.run(cli + ['stop', '--udid', first], env=env,
+                guard = ['--expected-run', pointer['run_id']]
+                stop = subprocess.run(cli + ['stop', '--udid', first, *guard], env=env,
                                       capture_output=True, text=True, timeout=8)
                 self.assertEqual(stop.returncode, 0, stop.stderr)
                 self.assertEqual(states(), {first: 'stopped', second: 'connected'})
                 self.assertEqual((root / 'wake.log').read_text().splitlines(), ['termux-wake-lock'])
-                stop = subprocess.run(cli + ['stop'], env=env, capture_output=True, text=True, timeout=8)
+                self.assertTrue((root_session / 'fix.json').is_file())
+                stop = subprocess.run(cli + ['stop', *guard], env=env, capture_output=True, text=True, timeout=8)
                 self.assertEqual(stop.returncode, 0, stop.stderr)
                 self.assertEqual(proc.wait(timeout=5), 0)
                 self.assertEqual(states(), {first: 'stopped', second: 'stopped'})
+                self.assertFalse((root_session / 'fix.json').exists())
                 self.assertEqual((root / 'wake.log').read_text().splitlines(),
                                  ['termux-wake-lock', 'termux-wake-unlock'])
             finally:
@@ -290,6 +297,7 @@ while not (p/'stop.json').exists(): time.sleep(.05)
                 self.assertEqual(stopped.returncode,0)
                 self.assertIn('停止请求已完成',stopped.stdout)
                 self.assertEqual(proc.wait(timeout=5),0)
+                self.assertFalse((Path(pointer['session_dir'])/'fix.json').exists())
                 state=json.loads((Path(pointer['session_dir'])/'worker.state.json').read_text())
                 self.assertEqual(state['state'],'stopped')
                 self.assertFalse(state['clear_pending'])
@@ -398,6 +406,49 @@ class NemoReplacementTests(unittest.TestCase):
             service.fcntl.flock(old_lock, service.fcntl.LOCK_EX)
             self.assertEqual(self.run_cli(), 30)
         self.assertFalse((Path(other['session_dir']) / 'stop.json').exists())
+        self.supervise.assert_not_called()
+
+    def test_stale_picker_cannot_stop_reused_device_or_new_group(self):
+        self.active = self.publish(self.other_id)
+        with self.hold_active_run(), mock.patch.object(service.time, 'sleep', side_effect=AssertionError):
+            for selection in ([], ['--udid', self.first]):
+                with self.subTest(selection=selection):
+                    self.assertEqual(self.run_cli(['bridge', 'stop', *selection, '--expected-run', self.run_id]), 31)
+            self.assertFalse(list(self.app.rglob('stop.json')))
+        (self.app / 'current.json').unlink()
+        self.assertNotEqual(self.run_cli(['bridge', 'stop', '--expected-run', self.run_id]), 0)
+        with self.assertRaises(SystemExit):
+            self.run_cli(['bridge', 'stop', '--expected-run', 'invalid'])
+
+    def test_new_start_removes_only_abandoned_fixes(self):
+        session = Path(self.active['session_dir'])
+        self.finish_run()
+        service.target_store().mkdir()
+        service.bridge_group.write_clear_pending(service.target_store(), self.second, True)
+        abandoned = [session / 'fix.json', session / ('.fix.json.' + 'd' * 32)]
+        protected = [session / 'flight.log', session / '.fix.json.notes']
+        for name in ('run-other', self.other_id):
+            directory = self.app / name
+            directory.mkdir()
+            protected.append(directory / 'fix.json')
+        (self.app / ('run-' + 'c' * 32)).symlink_to(self.app / 'run-other', target_is_directory=True)
+        for path in abandoned + protected:
+            path.write_text('test-data')
+        with (self.app / self.other_id / 'supervisor.lock').open('a+') as lease:
+            service.fcntl.flock(lease, service.fcntl.LOCK_EX)
+            self.assertEqual(self.run_cli(['bridge', 'start', '--mode', 'gps', '--udid', self.first]), 0)
+        for path in abandoned:
+            self.assertFalse(path.exists(), path.name)
+        for path in protected:
+            self.assertEqual(path.read_text(), 'test-data')
+        self.assertTrue(service.bridge_group.clear_pending(service.target_store(), self.second))
+        self.assertTrue((session / 'final.status.json').is_file())
+
+    def test_unresolved_device_record_prevents_replacement_even_with_clean_final_marker(self):
+        self.finish_run()
+        service.target_store().mkdir()
+        service.bridge_group.write_clear_pending(service.target_store(), self.second, True)
+        self.assertEqual(self.run_cli(), 30)
         self.supervise.assert_not_called()
 
     def test_rejects_run_change_between_cleanup_and_start(self):
@@ -785,18 +836,23 @@ class FusionCollectorIntegration(unittest.IsolatedAsyncioTestCase):
                 sample = {'sequence': seq, 'elapsed_realtime_nanos': stamp, 'source': phase,
                           'latitude': latitude, 'longitude': 104, 'accuracy_m': accuracy,
                           'timestamp_ms': utc_ms, 'is_mock': False, 'coordinate_system': 'WGS84'}
-            elif phase == 'inertial':
-                sample = {'sequence': 4, 'elapsed_realtime_nanos': now, 'source': 'inertial',
+            elif phase.startswith('gps_return'):
+                sample = {'sequence': int(phase[-1]), 'elapsed_realtime_nanos': now, 'source': 'gps',
+                          'latitude': 1, 'longitude': 104, 'accuracy_m': 5,
+                          'timestamp_ms': utc_ms, 'is_mock': False, 'coordinate_system': 'WGS84'}
+            elif phase in ('inertial', 'ble_over_inertial'):
+                sample = {'sequence': 8 if phase == 'inertial' else 5, 'elapsed_realtime_nanos': now, 'source': 'inertial',
                           'latitude': 5, 'longitude': 104, 'accuracy_m': 42,
                           'timestamp_ms': utc_ms, 'is_mock': False, 'coordinate_system': 'WGS84',
                           'accuracy_kind': 'model_estimate', 'anchor_source': 'gps',
                           'anchor_elapsed_realtime_nanos': now - 9_000_000_000, 'prediction_age_ms': 9000}
-            reason = {'manual': 'manual_excluded', 'txt': 'static_txt'}.get(phase, 'eligible')
+            manual = phase in ('manual', 'gps_return7')
+            reason = 'manual_excluded' if manual else 'static_txt' if phase == 'txt' else 'eligible'
             sample_time = None if phase == 'no_time' else utc_ms - (10_000 if phase == 'stale' else 200)
             external = {'protocol': 1, 'kind': 'external_gnss', 'state': 'receiving', 'connected': True,
                         'receiver_id': 'selected-receiver', 'elapsed_realtime_nanos': now,
                         'selection': {'eligible': reason == 'eligible', 'reason': reason,
-                                      'manual_excluded': phase == 'manual',
+                                      'manual_excluded': manual,
                                       'waiting_after_txt': phase == 'txt'},
                         'sample': {'source_type': 'ble_lns', 'sequence': 7, 'latitude': 4, 'longitude': 104,
                                    'coordinate_system': 'WGS84', 'position_status': 1, 'accuracy_m': None,
@@ -830,7 +886,19 @@ class FusionCollectorIntegration(unittest.IsolatedAsyncioTestCase):
                 saved = fix
                 await until(lambda: stage_calls.get('ble', 0) >= 3)
                 self.assertEqual(read_fix(path / 'fix.json')[1], saved)
-                for stage in ('manual', 'replay', 'txt', 'no_time', 'stale'):
+                # A still-eligible receiver can resume across phone measurements.
+                # Its age remains anchored at the original reception.
+                for stage, source, sequence in [('gps_return4', 'gps', 5), ('ble_over_inertial', 'ble_lns', 6),
+                                                ('gps_return6', 'gps', 7), ('ble_return', 'ble_lns', 8),
+                                                ('gps_return7', 'gps', 9)]:
+                    await until(lambda: stage_calls.get(stage, 0) >= 2)
+                    _, fix = read_fix(path / 'fix.json')
+                    self.assertEqual((fix.get('source'), fix.get('sequence')), (source, sequence))
+                    if source == 'ble_lns':
+                        self.assertEqual(fix, dict(saved, sequence=sequence))
+                        self.assertEqual(validate_fix(fix, 'run', 'fusion', service.elapsed_time()), (sequence, 4, 104))
+                # Even a brief exclusion while GPS has priority invalidates the old sample.
+                for stage in ('replay', 'manual', 'txt', 'no_time', 'stale'):
                     await until(lambda: stage_calls.get(stage, 0) >= 2)
                     _, fix = read_fix(path / 'fix.json')
                     self.assertTrue(fix.get('unavailable'))
@@ -838,7 +906,7 @@ class FusionCollectorIntegration(unittest.IsolatedAsyncioTestCase):
                 stage = 'inertial'
                 await until(lambda: (read_fix(path / 'fix.json')[1] or {}).get('source') == 'inertial')
                 _, fix = read_fix(path / 'fix.json')
-                self.assertEqual(validate_fix(fix, 'run', 'fusion', service.elapsed_time()), (5, 5, 104))
+                self.assertEqual(validate_fix(fix, 'run', 'fusion', service.elapsed_time()), (10, 5, 104))
                 stage = 'stopped'
                 await until(lambda: (read_fix(path / 'fix.json')[1] or {}).get('reason') == 'stopped')
             finally:

@@ -47,11 +47,11 @@ public final class BridgeStatusReceiver extends BroadcastReceiver {
         if(intent==null || !ACTION.equals(intent.getAction())) return;
         try {
             String payload=intent.getStringExtra("payload"), signature=intent.getStringExtra("signature");
-            String key=context.getSharedPreferences(MainActivity.PREFS,Context.MODE_PRIVATE).getString(MainActivity.TOKEN,null);
-            if(!BridgeStatusAuth.verify(key,payload,signature)) return;
-            JSONObject json=decode(payload); Map<String,Object> report=fields(json);
-            if(!BridgeStatusAuth.validReport(report)) return;
             synchronized(BridgeStatusReceiver.class) {
+                String key=context.getSharedPreferences(MainActivity.PREFS,Context.MODE_PRIVATE).getString(MainActivity.TOKEN,null);
+                if(!BridgeStatusAuth.verify(key,payload,signature)) return;
+                JSONObject json=decode(payload); Map<String,Object> report=fields(json);
+                if(!BridgeStatusAuth.validReport(report)) return;
                 long now=SystemClock.elapsedRealtime(), utc=System.currentTimeMillis();
                 SharedPreferences prefs=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
                 long sent=((Number)report.get("sent_elapsed_ms")).longValue(), sentUtc=((Number)report.get("sent_utc_ms")).longValue();
@@ -59,6 +59,9 @@ public final class BridgeStatusReceiver extends BroadcastReceiver {
                 prefs.edit().putString("payload",payload).putLong("last_sent",sent).putLong("received_elapsed",now).putLong("received_utc",utc).commit();
             }
         } catch(Exception ignored) { }
+    }
+    static synchronized void reset(Context context) {
+        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().clear().commit();
     }
     static JSONObject snapshot(Context context) {
         synchronized(BridgeStatusReceiver.class) {

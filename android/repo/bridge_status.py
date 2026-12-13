@@ -6,6 +6,34 @@ import json
 import math
 
 
+def last_fix_age_ms(worker, fix, now):
+    """Age of the last successfully sent position, including time spent in transit."""
+    sequence, source = worker.get('last_sequence'), worker.get('last_source')
+    if type(sequence) is not int or sequence < 0 or source not in ('gps','network','fused','test','inertial','ble_lns'):
+        return None
+    if 'last_sample_monotonic' in worker:
+        sample = worker['last_sample_monotonic']
+        if type(sample) in (int, float) and now - 1e9 <= sample <= now:
+            return (now - sample) * 1000
+        return None
+    # Older workers can only identify the sample if the collector still has it.
+    if (not isinstance(fix, dict) or not worker.get('run_id') or fix.get('run_id') != worker.get('run_id')
+            or type(fix.get('sequence')) is not int or fix['sequence'] != sequence or fix.get('source') != source):
+        return None
+    received = fix.get('received_monotonic')
+    age_at_receive = fix.get('age_at_receive_ms')
+    if (type(received) not in (int, float) or not now - 1e9 <= received <= now
+            or type(age_at_receive) not in (int, float) or not 0 <= age_at_receive <= 1e12):
+        return None
+    age = (now - received) * 1000 + age_at_receive
+    if source in ('inertial', 'ble_lns'):
+        sample = fix.get('elapsed_realtime_nanos')
+        if type(sample) is not int or not 0 < sample <= received * 1e9:
+            return None
+        age = max(age, (now - sample / 1e9) * 1000)
+    return age if age <= 1e12 else None
+
+
 def make_status(info, worker, fix, *, phase, issue, now, utc_ms):
     worker = worker if isinstance(worker,dict) and worker.get('run_id') == info.get('run_id') else {}
     stamp=worker.get('updated_monotonic')
@@ -29,12 +57,7 @@ def make_status(info, worker, fix, *, phase, issue, now, utc_ms):
     pending=worker.get('clear_pending') if fresh else None
     if type(pending) is not bool: pending=None
     if pending and phase in ('stopping','stopped','error'): issue='clear_unconfirmed'
-    age=None
-    if isinstance(fix,dict) and fix.get('run_id') == info.get('run_id'):
-        try:
-            age=(now-fix['received_monotonic'])*1000+fix['age_at_receive_ms']
-            if not math.isfinite(age) or not 0<=age<=1e12: age=None
-        except (TypeError,KeyError): age=None
+    age=last_fix_age_ms(worker, fix, now) if fresh else None
     report = {'protocol':1,'run_id':info.get('run_id') or 'none','sent_elapsed_ms':int(now*1000), 'sent_utc_ms':utc_ms,
             'phase':phase,'transport':info.get('transport','none'),'mode':info.get('mode','none'),
             'connected':connected,'worker_state':state,'source':source,'accuracy_m':accuracy,

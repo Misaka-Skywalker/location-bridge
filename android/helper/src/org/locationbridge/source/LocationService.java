@@ -5,9 +5,9 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.hardware.GeomagneticField;
 import android.location.*;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.InetAddress;
 import android.os.*;
 import org.json.JSONObject;
 import java.io.*;
@@ -51,15 +51,16 @@ public final class LocationService extends Service {
     };
     private volatile boolean running;
     private volatile ServerSocket server;
-    private AuthProtocol auth;
+    private Socket bridgeClient;
+    private final BridgeServiceLease bridgeLease = new BridgeServiceLease();
+    private final Runnable bridgeTimeout = this::checkBridgeTimeout;
+    private int latestStartId;
     private LocationManager manager;
     private long sequence;
-    private volatile long startupDeadline;
-    private volatile boolean activated;
     private FlightLogStore logs;
     private final ExecutorService logControl = Executors.newSingleThreadExecutor();
     private PowerManager.WakeLock recordingLock;
-    private volatile boolean recording, saving, standalone;
+    private volatile boolean recording, saving;
     private boolean destroyed;
     private final Runnable logTick = new Runnable() {
         @Override public void run() {
@@ -95,7 +96,8 @@ public final class LocationService extends Service {
             }
         });
     }
-    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+    @Override public synchronized int onStartCommand(Intent intent, int flags, int startId) {
+        latestStartId = startId;
         if (intent != null && STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
         long deadline = intent == null ? 0 : intent.getLongExtra("bridge_deadline", 0);
         long now = SystemClock.elapsedRealtime();
@@ -104,34 +106,14 @@ public final class LocationService extends Service {
             return START_NOT_STICKY;
         }
         boolean logStart = intent != null && RECORD_START.equals(intent.getAction());
-        if (running && logStart) {
-            activated = true;
-            requestLogStart();
-            return START_NOT_STICKY;
-        }
-        if (running && server != null) { standalone = false; return START_NOT_STICKY; }
         String token = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getString(MainActivity.TOKEN, null);
         if (!logStart && !AuthProtocol.isHex64(token)) {
             if (!running) stopSelf(startId);
             return START_NOT_STICKY;
         }
-        startupDeadline = deadline;
-        activated = deadline == 0 || isLogging();
-        if (!activated) {
-            long delay = Math.max(0, deadline - SystemClock.elapsedRealtime());
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                synchronized (LocationService.this) {
-                    if (!activated && SystemClock.elapsedRealtime() >= startupDeadline) {
-                        running = false;
-                        stopSelf();
-                    }
-                }
-            }, delay);
-        }
         try {
             if (!running) {
-                standalone = logStart;
-                createNotification();
+                createNotification(!logStart);
                 running = true;
                 gnss.start(fullTrackingEnabled());
                 if (inertialEnabled) motion.start();
@@ -140,17 +122,77 @@ public final class LocationService extends Service {
             }
             if (logStart) requestLogStart();
             else {
-                auth = new AuthProtocol(token);
-                server = new ServerSocket(PORT, 8, InetAddress.getByName("127.0.0.1"));
-                standalone = false;
-                new Thread(this::serve, "locationbridge-socket").start();
+                if (bridgeLease.expired(SystemClock.elapsedRealtime())) closeBridgeSocket();
+                if (server == null) {
+                    AuthProtocol auth = new AuthProtocol(token);
+                    ServerSocket listener = openBridgeSocket();
+                    server = listener;
+                    new Thread(() -> serve(listener, auth), "locationbridge-socket").start();
+                }
+                bridgeLease.start(deadline);
+                scheduleBridgeTimeout();
             }
         } catch (Exception e) {
-            synchronized (this) { errors.put("service", e.getClass().getSimpleName()); }
-            if (!isLogging()) stopSelf();
+            errors.put("service", e.getClass().getSimpleName());
+            if (!isLogging()) stopSelf(startId);
         }
         return START_NOT_STICKY;
     }
+
+    private static ServerSocket openBridgeSocket() throws IOException {
+        ServerSocket listener = new ServerSocket();
+        try {
+            listener.setReuseAddress(true);
+            listener.bind(new InetSocketAddress("127.0.0.1", PORT), 8);
+            return listener;
+        } catch (IOException | RuntimeException error) {
+            try { listener.close(); } catch (IOException ignored) { }
+            throw error;
+        }
+    }
+
+    // Socket identity and its lease are changed together under the service monitor.
+    private void closeBridgeSocket() { closeBridgeSocket(null); }
+    private void closeBridgeSocket(Socket replying) {
+        ServerSocket listener = server;
+        server = null;
+        Socket client = bridgeClient;
+        bridgeClient = null;
+        bridgeLease.clear();
+        health.removeCallbacks(bridgeTimeout);
+        if (listener != null) try { listener.close(); } catch (IOException ignored) { }
+        if (client != null && client != replying) try { client.close(); } catch (IOException ignored) { }
+    }
+
+    private void scheduleBridgeTimeout() {
+        health.removeCallbacks(bridgeTimeout);
+        long deadline = bridgeLease.deadlineMillis();
+        if (deadline != 0) health.postDelayed(bridgeTimeout, Math.max(0, deadline - SystemClock.elapsedRealtime()));
+    }
+
+    private synchronized void checkBridgeTimeout() {
+        if (!expireBridgeIfDue()) scheduleBridgeTimeout();
+    }
+
+    private boolean expireBridgeIfDue() {
+        if (!bridgeLease.expired(SystemClock.elapsedRealtime())) return false;
+        closeBridgeSocket();
+        finishBridgeStop();
+        return true;
+    }
+
+    private synchronized void finishBridgeStop() {
+        if (destroyed || server != null) return;
+        if (isLogging()) createNotification();
+        else stopSelf(latestStartId);
+    }
+
+    private synchronized void bridgeSocketFailed(ServerSocket listener) {
+        if (server != listener) return;
+        closeBridgeSocket();
+        finishBridgeStop();
+    }
+
     void refreshNotification() { createNotification(); }
     boolean isLogging() { return recording || saving; }
     String logError() { return logs == null ? null : logs.error(); }
@@ -195,10 +237,10 @@ public final class LocationService extends Service {
                 saving = false;
                 if (recordingLock.isHeld()) recordingLock.release();
                 if (destroyed) return;
-                if (standalone) {
+                if (server == null) {
                     if (logError() != null) android.widget.Toast.makeText(this,
                             Language.tr("测试日志写入失败，请检查存储空间"),android.widget.Toast.LENGTH_LONG).show();
-                    stopSelf();
+                    stopSelf(latestStartId);
                 } else createNotification();
             });
         });
@@ -239,7 +281,8 @@ public final class LocationService extends Service {
                             correctionJson(d) : JSONObject.NULL).toString());
         } catch (org.json.JSONException error) { logs.offer(null); }
     }
-    private void createNotification() {
+    private void createNotification() { createNotification(server != null); }
+    private void createNotification(boolean bridgeSocket) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         nm.createNotificationChannel(new NotificationChannel("location", Language.tr("定位助手"), NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -247,7 +290,7 @@ public final class LocationService extends Service {
         PendingIntent stopAction = PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new Notification.Builder(this, "location")
                 .setContentTitle(Language.tr("定位助手运行中")).setContentText(Language.tr(recording ?
-                    "正在记录测试日志" : standalone ? "正在采集本机位置" : "正在向 Termux 提供本机位置"))
+                    "正在记录测试日志" : bridgeSocket ? "正在向 Termux 提供本机位置" : "正在采集本机位置"))
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentIntent(open)
                 .setOngoing(true).addAction(new Notification.Action.Builder(null, Language.tr("停止"), stopAction).build()).build();
         startForeground(41, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
@@ -281,6 +324,7 @@ public final class LocationService extends Service {
     }
     private synchronized void maintainProviders() {
         if (!running) return;
+        if (expireBridgeIfDue() && !isLogging()) return;
         long now=SystemClock.elapsedRealtimeNanos();
         gnss.refreshAvailability();
         policy.setAgingRate(profile.agingRate(now));
@@ -425,23 +469,24 @@ public final class LocationService extends Service {
                 .put("error", error == null ? JSONObject.NULL : error)
                 .put("registered",listeners.containsKey(name)).put("sample_state",policy.sourceReason(name,SystemClock.elapsedRealtimeNanos()));
     }
-    synchronized JSONObject snapshot() throws Exception {
+    synchronized JSONObject snapshot() throws Exception { return snapshot(running); }
+    private JSONObject snapshot(boolean available) throws Exception {
         long now = SystemClock.elapsedRealtimeNanos();
         policy.setAgingRate(profile.agingRate(now));
         deadReckoning.setUncertaintyGrowthScale(motion.uncertaintyGrowthScale());
         JSONObject providers = new JSONObject();
         for (String name : names) {
             String issue=providerIssue(name);
-            if (running && issue != null) withdraw(name,issue,now);
+            if (available && issue != null) withdraw(name,issue,now);
             providers.put(name, provider(name));
         }
-        Selector.Fix f = running ? policy.selected(now) : null;
-        DeadReckoning.Prediction estimate=running && inertialEnabled?deadReckoning.estimate(now):null;
+        Selector.Fix f = available ? policy.selected(now) : null;
+        DeadReckoning.Prediction estimate=available && inertialEnabled?deadReckoning.estimate(now):null;
         DeadReckoning.Prediction predicted=estimate!=null && estimate.predictionAgeMillis>1500?estimate:null;
-        PositionPublication.Output output=publication.select(f,predicted,now);
+        PositionPublication.Output output=available ? publication.select(f,predicted,now) : null;
         JSONObject result = new JSONObject().put("protocol", 1).put("session_id", session)
-                .put("running", running).put("elapsed_realtime_nanos", now).put("providers", providers)
-                .put("selection",new JSONObject().put("reason",running?policy.reason(now):"stopped")
+                .put("running", available).put("elapsed_realtime_nanos", now).put("providers", providers)
+                .put("selection",new JSONObject().put("reason",available?policy.reason(now):"stopped")
                     .put("rejected_count",policy.rejectedCount()).put("switch_count",policy.switchCount()));
         Object sample = JSONObject.NULL;
         if (output != null) sample = positionJson(output);
@@ -457,7 +502,7 @@ public final class LocationService extends Service {
                     .put("altitude_m", altitude.altitude).put("elapsed_realtime_nanos", altitude.elapsed)
                     .put("vertical_accuracy_m", altitude.verticalAccuracy == null ? JSONObject.NULL : altitude.verticalAccuracy);
         }
-        NativeAltitude.Reading height=running ? nativeAltitude.fresh(now,f) : null;
+        NativeAltitude.Reading height=available ? nativeAltitude.fresh(now,f) : null;
         Object heightJson=JSONObject.NULL;
         if (height != null) heightJson=new JSONObject().put("source",height.source).put("datum","WGS84_ellipsoid")
                 .put("altitude_m",height.altitude).put("elapsed_realtime_nanos",height.elapsed)
@@ -515,18 +560,20 @@ public final class LocationService extends Service {
                 .put("east_m",d.eastMeters).put("north_m",d.northMeters).put("distance_m",d.distanceMeters)
                 .put("reference_accuracy_m",d.referenceAccuracyMeters).put("prediction_age_ms",d.predictionAgeMillis);
     }
-    private void serve() {
-        while (running) {
+    private void serve(ServerSocket listener, AuthProtocol auth) {
+        while (running && server == listener) {
             Socket accepted;
             try {
-                ServerSocket listener = server;
-                if (listener == null) break;
                 accepted = listener.accept();
             } catch (IOException e) {
-                if (running) new Handler(Looper.getMainLooper()).post(this::stopSelf);
+                if (server == listener) health.post(() -> bridgeSocketFailed(listener));
                 break;
             }
             try (Socket client = accepted) {
+                synchronized (this) {
+                    if (!running || server != listener) break;
+                    bridgeClient = client;
+                }
                 long deadline = SystemClock.elapsedRealtime() + 2000;
                 InputStream in = client.getInputStream();
                 ByteArrayOutputStream line = new ByteArrayOutputStream();
@@ -545,55 +592,55 @@ public final class LocationService extends Service {
                 if (!(nonceValue instanceof String) || !(opValue instanceof String) || !(macValue instanceof String)) continue;
                 String nonce = (String)nonceValue, command = (String)opValue;
                 if (!auth.verify(nonce, command, (String)macValue)) continue;
-                if (command.equals("activate")) {
-                    synchronized (this) {
-                        if (!running || (startupDeadline != 0 && SystemClock.elapsedRealtime() >= startupDeadline && !activated)) {
-                            running = false;
-                            new Handler(Looper.getMainLooper()).post(this::stopSelf);
-                        } else {
-                            activated = true;
-                        }
+                boolean stopping = command.equals("stop");
+                boolean external = command.equals("external_snapshot");
+                JSONObject response;
+                synchronized (this) {
+                    if (!running || server != listener) break;
+                    long now = SystemClock.elapsedRealtime();
+                    boolean live;
+                    switch (command) {
+                        case "activate": live = bridgeLease.activate(now); break;
+                        case "snapshot": live = bridgeLease.poll(now); break;
+                        default: live = !bridgeLease.expired(now);
                     }
-                } else if (command.equals("stop")) {
-                    standalone = isLogging();
-                    if (!standalone) running = false;
+                    if (!live || stopping) {
+                        // Let the client receive the signed terminal reply after detaching the listener.
+                        closeBridgeSocket(client);
+                        health.post(this::finishBridgeStop);
+                    }
+                    if (!live && external) break;
+                    response = external ? null : snapshot(live && (!stopping || isLogging()));
+                    if (stopping) response.put("running",false);
                 }
-                try {
-                    JSONObject response = command.equals("external_snapshot") ? ExternalBleSnapshot.snapshot(this) : snapshot();
-                    if (command.equals("stop")) response.put("running",false);
-                    if (command.equals("snapshot") && response.getBoolean("running"))
-                        response.put("external",BleReceiverService.positionSnapshot(this));
-                    String payload = response.toString();
-                    String mac = auth.sign("response\n" + nonce + "\n" + payload);
-                    JSONObject reply = new JSONObject().put("nonce", nonce).put("payload", payload).put("mac", mac);
-                    byte[] data = (reply.toString() + "\n").getBytes(StandardCharsets.UTF_8);
-                    if (data.length <= MAX_LINE && SystemClock.elapsedRealtime() < deadline) {
-                        client.getOutputStream().write(data);
-                        client.getOutputStream().flush();
-                    }
-                } finally {
-                    if (command.equals("stop")) {
-                        ServerSocket listener = server;
-                        server = null;
-                        if (listener != null) try { listener.close(); } catch (IOException ignored) { }
-                        if (!standalone) new Handler(Looper.getMainLooper()).post(this::stopSelf);
-                    }
+                if (external) response = ExternalBleSnapshot.snapshot(this);
+                if (command.equals("snapshot") && response.getBoolean("running"))
+                    response.put("external",BleReceiverService.positionSnapshot(this));
+                String payload = response.toString();
+                String mac = auth.sign("response\n" + nonce + "\n" + payload);
+                JSONObject reply = new JSONObject().put("nonce", nonce).put("payload", payload).put("mac", mac);
+                byte[] data = (reply.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+                if (data.length <= MAX_LINE && SystemClock.elapsedRealtime() < deadline) {
+                    client.getOutputStream().write(data);
+                    client.getOutputStream().flush();
                 }
-                if (command.equals("stop")) break;
             } catch (Exception e) {
-                if (!running || server == null) break;
+                if (!running || server != listener) break;
+            } finally {
+                synchronized (this) {
+                    if (bridgeClient == accepted) bridgeClient = null;
+                }
             }
         }
     }
-    @Override public void onDestroy() {
+    @Override public synchronized void onDestroy() {
         destroyed = true;
         running = false;
         health.removeCallbacksAndMessages(null);
         finishRecording("service_stopped");
         logControl.shutdown();
         if (recordingLock.isHeld()) recordingLock.release();
-        ServerSocket socket = server; server = null;
-        if (socket != null) try { socket.close(); } catch (IOException ignored) { }
+        closeBridgeSocket();
         for (LocationListener listener : listeners.values()) {
             try { manager.removeUpdates(listener); } catch (RuntimeException ignored) { }
         }

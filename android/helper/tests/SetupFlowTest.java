@@ -21,6 +21,10 @@ public final class SetupFlowTest {
                     "retained result appears in " + language);
             check(String.format(locale, SetupText.get(language, SetupText.Key.WIFI_REPAIR_CONFIRM), "iPad 12345678").contains("iPad 12345678"),
                     "repair confirmation identifies the selected device in " + language);
+            String localReview = String.format(locale, SetupText.get(language, SetupText.Key.LOCAL_REPAIR_COMPARE),
+                    "0123456789ab", "fedcba987654");
+            check(localReview.contains("0123456789ab") && localReview.contains("fedcba987654"),
+                    "local replacement shows both fingerprints in " + language);
         }
         check(!SetupText.get("zh",SetupText.Key.TITLE).equals(SetupText.get("en",SetupText.Key.TITLE)),"language selection");
         for(SetupFlow.State state:SetupFlow.State.values()) {

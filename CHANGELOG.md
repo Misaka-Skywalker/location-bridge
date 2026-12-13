@@ -2,6 +2,14 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## Unreleased
+
+- A disconnect detected while sending a clear command or shortly afterwards leaves cleanup pending and blocks a direct switch to a link test. The device does not acknowledge this command. Check normal location on the receiver.
+- Disconnecting one or all receivers now checks the session selected in the picker. Send status, source and sample age track the last completed send.
+- GPS fixes delayed by more than 1.5 seconds preserve a valid INS solution. A continuously eligible Bluetooth fix can resume with its original sample time after a brief switch to a phone measurement.
+- The bridge listener closes after 15 seconds without authenticated polling. Manually started positioning and independent test logs can continue. Termux removes temporary fixes at shutdown and checks for leftovers from interrupted sessions on the next start.
+- After reinstalling Termux, choose **Pair with Termux again** in Setup and verify the fingerprints. Saved test logs are preserved. After upgrading the helper, update the bridge components in the last setup step.
+
 ## 0.8.5
 
 - Revised wording across all six app languages for permissions, device selection, Wi-Fi pairing, link tests and connection status. The Wi-Fi pairing repair prompt now shows the selected device on a separate line in every language.

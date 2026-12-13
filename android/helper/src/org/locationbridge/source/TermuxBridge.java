@@ -49,6 +49,15 @@ final class TermuxBridge {
                 PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_NO_CREATE);
         if (old != null) old.cancel();
     }
+    static void reset(Context context) {
+        synchronized (LOCK) {
+            SharedPreferences p=prefs(context);
+            TermuxLaunchSlots slots=read(p);
+            cancel(context,slots.start);
+            cancel(context,slots.auxiliary);
+            p.edit().clear().commit();
+        }
+    }
     private static String nonce() {
         byte[] bytes=new byte[16]; RANDOM.nextBytes(bytes);
         StringBuilder out=new StringBuilder(32);
@@ -61,13 +70,13 @@ final class TermuxBridge {
     static String launch(Context context, TermuxCommand command, java.util.List<String> ids) {
         return launch(context,command,ids,null);
     }
-    static String launch(Context context, TermuxCommand command, java.util.List<String> ids, String replaceRun) {
+    static String launch(Context context, TermuxCommand command, java.util.List<String> ids, String expectedRun) {
         if (command == null) throw new IllegalArgumentException("command required");
-        String[] arguments=command.arguments(ids,replaceRun);
+        String[] arguments=command.arguments(ids,expectedRun);
         synchronized (LOCK) {
             SharedPreferences p=prefs(context); long now=SystemClock.elapsedRealtime();
             TermuxLaunchSlots slots=read(p);
-            if (slots.busy(command,now,replaceRun)) return "busy";
+            if (slots.busy(command,now,expectedRun)) return "busy";
             try { context.getPackageManager().getServiceInfo(SERVICE,0); }
             catch (PackageManager.NameNotFoundException e) { return "missing_termux"; }
             if (context.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) return "permission_required";
@@ -134,11 +143,14 @@ final class TermuxBridge {
             boolean refused=slots.start.accepts(id,now) && slots.start.operation!=null
                     && slots.start.operation.startsWith("test_") && Integer.valueOf(30).equals(exit)
                     && Integer.valueOf(-1).equals(err);
+            boolean auxiliary=slots.auxiliary.accepts(id,now);
             if (slots.receive(id,now,err,exit)) {
                 write(p,slots);
-                if (refused) {
+                if (refused || (auxiliary && "session_changed".equals(slots.auxiliary.error))) {
                     Language.init(context);
-                    android.widget.Toast.makeText(context,LinkTestText.notSwitched(Language.code()),android.widget.Toast.LENGTH_LONG).show();
+                    String message=refused ? LinkTestText.notSwitched(Language.code())
+                            : TargetPickerText.get(Language.code(),TargetPickerText.Key.STALE_SESSION);
+                    android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_LONG).show();
                 }
             }
         }

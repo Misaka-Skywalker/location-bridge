@@ -19,7 +19,7 @@ Location Bridge 通过 Apple 的开发者位置模拟服务，将 Android 手机
 
 有多台已配对设备时，可在连接时选择接收端。通过 Wi-Fi 可多选，连接后可逐台断开。
 
-权限、配对和状态检查见[首次设置与连接排查](docs/public/app-launch.zh-CN.md)。
+升级助手前先断开桥接，升级后在**设置 → 配置向导**最后一步更新 Termux 组件，再重新连接。重装 Termux 后更换配对密钥的步骤见[首次设置与连接排查](docs/public/app-launch.zh-CN.md)。
 
 ## 兼容性与限制
 

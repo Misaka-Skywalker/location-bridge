@@ -136,6 +136,11 @@ final class McduPanel extends LinearLayout {
         long reportSent = history ? report.optLong("sent_elapsed_ms") : 0;
         boolean commandNewer = TermuxLaunchState.showCommand(issued, reportSent, android.os.SystemClock.elapsedRealtime());
         if(commandNewer && !commandState.equals("none")) {
+            if ("session_changed".equals(str(commandStatus,"error",""))) {
+                bridgeHeading.setText(Language.tr("设备连接：命令执行失败"));
+                showMessage(bridgeDetails,TargetPickerText.get(Language.code(),TargetPickerText.Key.STALE_SESSION));
+                return;
+            }
             boolean stopping="stop".equals(str(commandStatus,"operation","")) && commandState.equals("pending");
             bridgeHeading.setText(Language.tr(commandState.equals("failed")?"设备连接：命令执行失败":stopping?"设备连接：已发送断开请求":"设备连接：等待连接报告"));
             showMessage(bridgeDetails,Language.tr("terminal_open_failed".equals(str(commandStatus,"error",""))?"请点击 Termux 通知打开终端，使命令继续执行":commandState.equals("failed")?"请检查 Termux 的外部应用调用设置和桥接脚本":commandState.equals("unconfirmed")?"尚未收到状态，请在 Termux 中检查启动结果":commandState.equals("completed")?"命令已结束，连接状态尚未确认":"正在调用 Termux，请处理可能出现的授权提示"));
@@ -145,7 +150,8 @@ final class McduPanel extends LinearLayout {
         if(test!=null) {
             bridgeHeading.setText(LinkTestText.result(Language.code(),test.optString("result"),test.optInt("confirmed"),test.optInt("total"))+via);
             if("passed".equals(test.optString("result"))) bridgeHeading.setTextColor(GREEN);
-            showMessage(bridgeDetails,report.optBoolean("clear_pending")?Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看"):"");
+            showMessage(bridgeDetails,report.optBoolean("clear_pending") ? Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看")
+                    : "passed".equals(test.optString("result")) ? TargetPickerText.get(Language.code(),TargetPickerText.Key.CHECK_LOCATION) : "");
             return;
         }
         if(!fresh){
@@ -190,7 +196,8 @@ final class McduPanel extends LinearLayout {
         else if(issue.equals("bridge_error")) detail=Language.tr("连接失败，请在 Termux 中查看详情");
         else if(issue.equals("worker_stale")) detail=Language.tr("Termux 暂无响应，连接状态待确认");
         else if(phase.equals("connected")){
-            if(!worker.equals("running")) detail=Language.tr("已连接，等待定位数据");
+            if(!worker.equals("running") || report.isNull("last_sequence") || "unknown".equals(str(report,"source","unknown")))
+                detail=Language.tr("已连接，等待定位数据");
             else {
                 String src=str(report,"source","unknown");
                 String label=src.equals("gps")?"GNSS":src.equals("fused")?Language.tr("系统融合"):src.equals("network")?Language.tr("网络定位"):src.equals("inertial")?Language.tr("惯性推算"):src.equals("ble_lns")?Language.tr("蓝牙定位"):src.equals("test")?Language.tr("测试轨迹"):Language.tr("未知来源");

@@ -35,6 +35,11 @@ public final class TermuxLaunchStateTest {
         check(slots.receive("start-token",104,-1,0),"old start accepted in its slot");
         check(slots.display().operation.equals("stop") && slots.display().state.equals("pending"),"old start cannot override stop display");
         check(!slots.receive("status-token",104,-1,0),"replaced auxiliary callback ignored");
+        check(slots.receive("stop-token",105,-1,31) && "session_changed".equals(slots.display().error),
+                "a stale selection asks the user to choose again");
+        slots.issue(TermuxCommand.STATUS,106,"next-token");
+        check(slots.receive("next-token",107,-1,31) && "command_failed".equals(slots.display().error),
+                "the guard response belongs only to disconnect");
         System.out.println("Termux launch state tests passed");
     }
 }

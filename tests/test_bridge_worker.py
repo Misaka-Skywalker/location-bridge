@@ -3,6 +3,7 @@ import math
 import json
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 
@@ -139,7 +140,20 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_clear_leaves_the_previous_target_obligation_pending(self):
         await self.exercise_worker(clear_fails=True)
 
-    async def exercise_worker(self, *, lose_lease=False, target_busy=False, handoff=False, clear_fails=False):
+    async def test_disconnect_before_clear_leaves_the_target_pending(self):
+        await self.exercise_worker(disconnect='before_clear')
+
+    async def test_disconnect_during_clear_leaves_the_target_pending(self):
+        await self.exercise_worker(disconnect='during_clear')
+
+    async def test_disconnect_after_clear_leaves_the_target_pending(self):
+        await self.exercise_worker(disconnect='after_clear')
+
+    async def test_dtx_disconnect_after_clear_leaves_the_target_pending(self):
+        await self.exercise_worker(disconnect='dtx_after_clear')
+
+    async def exercise_worker(self, *, lose_lease=False, target_busy=False, handoff=False, clear_fails=False,
+                              disconnect=None):
         import asyncio
         import fcntl
         import sys
@@ -176,19 +190,19 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async def aopen(self):
                 nonlocal attempts
                 attempts += 1
-                if attempts == 1:
+                if attempts == 1 and disconnect is None and not clear_fails:
                     raise OSError('connection lost')
                 await userspace._create_no_root_tunnel_provider(self.serial, False, False)
                 return object()
             async def aclose(self): events.append('tunnel_close')
 
         class Dvt:
-            def __init__(self, rsd): pass
+            def __init__(self, rsd): self.dtx = SimpleNamespace(_closed=False)
             async def __aenter__(self): events.append('dvt_open'); return self
             async def __aexit__(self, *args): events.append('dvt_close')
 
         class Location:
-            def __init__(self, dvt): pass
+            def __init__(self, dvt): self.dvt = dvt
             async def __aenter__(self): return self
             async def __aexit__(self, *args): events.append('location_close')
             async def clear(self):
@@ -199,16 +213,27 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 if clear_fails:
                     (directory / 'stop.json').write_text(json.dumps({'run_id': 'run'}))
                     raise OSError('clear did not reach the device')
+                if 'set' in events:
+                    if disconnect == 'during_clear':
+                        userspace.USERSPACE_ACTIVE = False
+                        await asyncio.sleep(.01)
+                    elif disconnect == 'after_clear':
+                        asyncio.get_running_loop().call_later(.05, setattr, userspace, 'USERSPACE_ACTIVE', False)
+                    elif disconnect == 'dtx_after_clear':
+                        asyncio.get_running_loop().call_later(.05, setattr, self.dvt.dtx, '_closed', True)
             async def set(self, lat, lon):
                 current = json.loads((directory / 'worker.state.json').read_text())
                 self_test.assertTrue(current['clear_pending'])
                 self_test.assertEqual(current.get('test_ack_count', 0), 0)
+                events.append((current['state'], current['last_sequence'], current['last_source']))
                 events.append('set')
                 self_test.assertTrue(json.loads(pending_record.read_text())['clear_pending'])
                 if lose_lease:
                     fcntl.flock(supervisor, fcntl.LOCK_UN)
                 else:
                     (directory / 'stop.json').write_text(json.dumps({'run_id': 'run'}))
+                if disconnect == 'before_clear':
+                    userspace.USERSPACE_ACTIVE = False
 
         self_test = self
         userspace.UserspaceRsdTunnel = Tunnel
@@ -259,8 +284,15 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(json.loads(pending_record.read_text())['clear_pending'])
                 return
             if clear_fails:
-                self.assertIn('clear', events)
+                self.assertEqual(events.count('clear'), 1)
                 self.assertNotIn('set', events)
+                self.assertTrue(state['clear_pending'])
+                self.assertTrue(json.loads(pending_record.read_text())['clear_pending'])
+                return
+            if disconnect:
+                self.assertEqual(events.count('set'), 1)
+                self.assertEqual(events.count('clear'), 1 if disconnect == 'before_clear' else 2)
+                self.assertEqual((state['state'], state['last_error']), ('error', 'ClearUnconfirmed'))
                 self.assertTrue(state['clear_pending'])
                 self.assertTrue(json.loads(pending_record.read_text())['clear_pending'])
                 return
@@ -269,15 +301,23 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events.count('set'), 1)
             self.assertEqual(events.count('clear'), 2)
             self.assertLess(events.index('clear'), events.index('set'))
+            self.assertEqual(events[events.index('set') - 1], ('waiting', None, None))
             self.assertEqual(state['state'], 'stopped')
             self.assertFalse(state['clear_pending'])
             self.assertEqual(state['last_sequence'], 1)
             self.assertEqual(state['last_source'], 'test')
             self.assertEqual(state['last_accuracy_m'], 0)
             self.assertEqual(state['test_ack_count'], 1)
+            self.assertEqual(state['last_sample_monotonic'], json.loads(fix_file.read_text())['received_monotonic'])
 
 class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_collected_continuous_ins_expires_during_set(self):
+        await self.exercise_expired_send(previous_gps=False)
+
+    async def test_expired_ins_send_keeps_previous_gps_metadata(self):
+        await self.exercise_expired_send(previous_gps=True)
+
+    async def exercise_expired_send(self, *, previous_gps):
         import asyncio
         import fcntl
         import sys
@@ -303,7 +343,7 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async def aopen(self): return object()
             async def aclose(self): pass
         class Dvt:
-            def __init__(self,rsd): pass
+            def __init__(self,rsd): self.dtx=SimpleNamespace(_closed=False)
             async def __aenter__(self): return self
             async def __aexit__(self,*args): pass
         class Location:
@@ -313,8 +353,13 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async def clear(self):
                 events.append('clear')
                 if 'set' in events:
+                    state = json.loads((directory / 'worker.state.json').read_text())
+                    events.append((state['last_sequence'], state['last_source']))
                     (directory/'stop.json').write_text(json.dumps({'run_id':'run'}))
             async def set(self,lat,lon):
+                if previous_gps and lat == 3:
+                    events.append('gps')
+                    return
                 events.append('set')
                 try: await asyncio.sleep(2)
                 finally: events.append('set_finished')
@@ -332,11 +377,17 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
             args.supervisor_lock = directory / 'supervisor.lock'
             args.target_dir = directory / 'targets'
             args.target_dir.mkdir()
+            gps_time = worker.elapsed_time()
+            if previous_gps:
+                worker.atomic_json(directory / 'fix.json', dict(
+                    run_id='run', sequence=0, source='gps', latitude=3, longitude=4,
+                    accuracy_m=7, received_monotonic=gps_time, age_at_receive_ms=250))
             async def provide():
-                while not (directory/'worker.state.json').exists() or 'clear' not in events:
+                while True:
+                    state = worker.read_json(directory / 'worker.state.json') or {}
+                    if state.get('connected') and (not previous_gps or state.get('last_source') == 'gps'):
+                        break
                     await asyncio.sleep(.01)
-                # Initial clear waits 0.5 seconds before entering the loop.
-                await asyncio.sleep(.52)
                 now=worker.elapsed_time()
                 ns=int(now*1e9)
                 sample=dict(sequence=1,source='inertial',latitude=1,longitude=2,
@@ -351,7 +402,7 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(bridge_fusion,'request_snapshot',return_value=raw):
                     collector=asyncio.create_task(bridge_service.collect_fusion(directory,'run',done,'key'))
                     try:
-                        while not (directory/'fix.json').exists():
+                        while (worker.read_json(directory/'fix.json') or {}).get('source') != 'inertial':
                             await asyncio.sleep(.01)
                     finally:
                         done.set()
@@ -361,4 +412,11 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(asyncio.gather(worker.run_worker(args),provide()),5)
             self.assertIn('set',events)
             self.assertLess(events.index('set_finished'),len(events)-1)
-            self.assertEqual(events[-1],'clear')
+            self.assertEqual(events[-2:], ['clear', (0, 'gps') if previous_gps else (None, None)])
+            state = worker.read_json(directory / 'worker.state.json')
+            if previous_gps:
+                self.assertEqual(events.count('gps'), 1)
+                self.assertEqual(state['last_sample_monotonic'], gps_time - .25)
+                self.assertEqual(state['last_accuracy_m'], 7)
+            else:
+                self.assertIsNone(state['last_sample_monotonic'])

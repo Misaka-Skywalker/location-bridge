@@ -15,15 +15,18 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.UUID;
 import java.security.MessageDigest;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Dispatches the installer shipped in the signed APK and consumes only its exit code and key fingerprint. */
 final class SetupRunner {
     private static final String PREFS="termux_setup_result";
     private static final ComponentName SERVICE=new ComponentName("com.termux","com.termux.app.RunCommandService");
     private static volatile String cachedDigest;
-    private static final Pattern FINGERPRINT=Pattern.compile("(?m)^LB_SETUP_FINGERPRINT=([0-9a-f]{12})\\s*$");
+    // A successful Termux command may close its terminal. Wait for the user to read the fingerprint.
+    private static final String REPAIR_PROMPT = "if [[ -t 0 ]]; then\n"
+            + "    printf '\\n%s\\n' \"$5\"\n"
+            + "    IFS= read -rs -t 300 || exit 26\n"
+            + "fi\n";
+    private static SetupRecovery.RePair rePair;
 
     private static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
@@ -40,10 +43,14 @@ final class SetupRunner {
             cachedDigest=result.toString(); return cachedDigest;
         } catch(Exception e) { return null; }
     }
+    private static SharedPreferences credentials(Context context) {
+        return context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+    }
+    private static String currentKey(Context context) {
+        return credentials(context).getString(MainActivity.TOKEN, null);
+    }
     private static String currentFingerprint(Context context) {
-        String key=context.getSharedPreferences(MainActivity.PREFS,Context.MODE_PRIVATE).getString(MainActivity.TOKEN,null);
-        try { return AuthProtocol.isHex64(key)?AuthProtocol.fingerprint(key):null; }
-        catch(Exception e) { return null; }
+        return SetupRecovery.fingerprint(currentKey(context));
     }
     static boolean installed(Context context) {
         SharedPreferences p=prefs(context);
@@ -123,6 +130,60 @@ final class SetupRunner {
         String action = p.getString("action", "");
         finished(p, action, SetupRecovery.isPair(action) ? "abandoned" : "expired").commit();
     }
+
+    static synchronized boolean rePairActive(Context context) {
+        long now = SystemClock.elapsedRealtime();
+        if (rePair != null && (!rePair.live(now) || (!rePair.verified() && !awaitingResult(prefs(context), rePair.nonce))))
+            rePair = null;
+        return rePair != null;
+    }
+
+    static synchronized SetupText.Key rePairStatus(Context context) {
+        if (!rePairActive(context)) return null;
+        if (rePair.review(currentKey(context), SystemClock.elapsedRealtime()) != null) return SetupText.Key.LOCAL_REPAIR_READY;
+        if (!rePair.verified()) return SetupText.Key.LOCAL_REPAIR_WAIT;
+        return rePair.mismatch() ? SetupText.Key.LOCAL_REPAIR_MISMATCH : SetupText.Key.LOCAL_REPAIR_NO_OFFER;
+    }
+
+    static synchronized void offerRePairKey(Context context, String key) {
+        if (rePairActive(context)) rePair.offer(key, SystemClock.elapsedRealtime());
+    }
+
+    static synchronized SetupRecovery.RePair.Review rePairReview(Context context) {
+        if (!rePairActive(context)) return null;
+        return rePair.review(currentKey(context), SystemClock.elapsedRealtime());
+    }
+
+    static synchronized void cancelRePair(Context context) {
+        if (!rePairActive(context)) return;
+        String nonce = rePair.nonce;
+        rePair = null;
+        SharedPreferences p = prefs(context);
+        if (!awaitingResult(p, nonce)) return;
+        PendingIntent callback = setupCallback(context, nonce, PendingIntent.FLAG_NO_CREATE);
+        if (callback != null) callback.cancel();
+        finished(p, "install", "idle").commit();
+    }
+
+    static synchronized boolean confirmRePair(Context context, SetupRecovery.RePair.Review review) {
+        if (!rePairActive(context) || LocationService.instance != null) return false;
+        SharedPreferences p = prefs(context);
+        String previousKey = currentKey(context);
+        String replacement = rePair.approvedKey(review, previousKey, SystemClock.elapsedRealtime());
+        if (replacement == null || !SetupRecovery.current(p.getBoolean("installed", false),
+                p.getString("asset_digest", null), assetDigest(context), p.getString("fingerprint", null),
+                review.newFingerprint)) return false;
+        SharedPreferences keys = credentials(context);
+        if (!keys.edit().putString(MainActivity.TOKEN, replacement).commit()) {
+            keys.edit().putString(MainActivity.TOKEN, previousKey).commit();
+            return false;
+        }
+        rePair = null;
+        finished(p, "install", "installed").remove("pair_state").remove("pair_repair_target").remove("start").commit();
+        BridgeStatusReceiver.reset(context);
+        TermuxBridge.reset(context);
+        return true;
+    }
     static synchronized void abandonPair(Context context, String displayedNonce) {
         SharedPreferences p = prefs(context);
         String state = expire(p, SystemClock.elapsedRealtime());
@@ -142,13 +203,20 @@ final class SetupRunner {
         }
     }
     static synchronized void start(Context context,String action,String udid) throws IOException {
+        start(context, action, udid, null);
+    }
+    static synchronized void startRePair(Context context) throws IOException {
+        String previousKey = currentKey(context);
+        if (AuthProtocol.isHex64(previousKey)) start(context, "install", "", previousKey);
+    }
+    private static void start(Context context, String action, String udid, String previousKey) throws IOException {
         SharedPreferences p=prefs(context);
-        if ("running".equals(expire(p, SystemClock.elapsedRealtime()))) return;
+        if (rePairActive(context) || "running".equals(expire(p, SystemClock.elapsedRealtime()))) return;
         if (!SetupCommand.validAction(action)) throw new IllegalArgumentException("unknown setup action");
         if (SetupRecovery.isPair(action) && !installed(context)) return;
         try {
             String failure = checkPrerequisites(context, action, udid);
-            if (failure == null) dispatch(context, p, action, udid);
+            if (failure == null) dispatch(context, p, action, udid, previousKey);
             else recordPairTarget(finished(p, action, failure), action, udid).commit();
         } catch (IOException | RuntimeException error) {
             recordPairTarget(finished(p, action, "failed"), action, udid).commit();
@@ -168,25 +236,33 @@ final class SetupRunner {
             return "packages";
         }
     }
-    private static void dispatch(Context context, SharedPreferences p, String action, String udid) throws IOException {
+    private static PendingIntent setupCallback(Context context, String nonce, int flags) {
+        Intent result = new Intent(context, TermuxResultReceiver.class)
+                .setData(Uri.parse("locationbridge-setup://result/" + nonce));
+        return PendingIntent.getBroadcast(context, 0, result, flags | PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE);
+    }
+    private static void dispatch(Context context, SharedPreferences p, String action, String udid, String previousKey) throws IOException {
         String encoded=payload(context);
         String digest=assetDigest(context);
         if (digest==null) throw new IOException("cannot verify setup asset");
         String nonce=UUID.randomUUID().toString();
-        Intent result=new Intent(context,TermuxResultReceiver.class)
-            .setData(Uri.parse("locationbridge-setup://result/"+nonce));
-        PendingIntent callback=PendingIntent.getBroadcast(context,0,result,PendingIntent.FLAG_ONE_SHOT|PendingIntent.FLAG_MUTABLE);
+        PendingIntent callback = setupCallback(context, nonce, 0);
+        boolean repairing = previousKey != null;
+        String command = repairing ? SetupCommand.EXTRACT + REPAIR_PROMPT : SetupCommand.EXTRACT;
+        String prompt = repairing ? SetupText.get(Language.code(), SetupText.Key.LOCAL_REPAIR_TERMINAL) : "";
         Intent request=new Intent("com.termux.RUN_COMMAND").setComponent(SERVICE)
             .putExtra("com.termux.RUN_COMMAND_PATH","/data/data/com.termux/files/usr/bin/bash")
-            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS",new String[]{"-c",SetupCommand.EXTRACT,"bridge-setup",encoded,action,udid,nonce})
+            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS",new String[]{"-c",command,"bridge-setup",encoded,action,udid,nonce,prompt})
             .putExtra("com.termux.RUN_COMMAND_WORKDIR","/data/data/com.termux/files/home")
             .putExtra("com.termux.RUN_COMMAND_BACKGROUND",false)
             .putExtra("com.termux.RUN_COMMAND_SESSION_ACTION","0")
             .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT",callback);
+        long now = SystemClock.elapsedRealtime();
         SharedPreferences.Editor issued=p.edit().putString("state","running").putString("action",action).putString("nonce",nonce)
                 .putString("pair_state", lastPairState(p)).putBoolean("targeted", !udid.isEmpty())
-                .putLong("start",SystemClock.elapsedRealtime()).putString("pending_digest",digest);
-        if ("install".equals(action)) issued.putBoolean("installed",false);
+                .putLong("start",now).putString("pending_digest",digest);
+        // A canceled replacement keeps the previous installation record until a new install result is verified.
+        if ("install".equals(action) && !repairing) issued.putBoolean("installed", false);
         if (!recordPairTarget(issued, action, udid).commit()) {
             callback.cancel(); throw new IOException("could not save setup request");
         }
@@ -195,6 +271,7 @@ final class SetupRunner {
         } catch(RuntimeException error) {
             callback.cancel(); finished(p, action, "permission").commit(); return;
         }
+        if (repairing) rePair = new SetupRecovery.RePair(nonce, previousKey, now);
         try {
             Intent terminal=context.getPackageManager().getLaunchIntentForPackage("com.termux");
             if (terminal!=null) context.startActivity(terminal.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -225,15 +302,17 @@ final class SetupRunner {
                 else if(b.get("exitCode") instanceof Integer) {
                     state=SetupCommand.result(action,b.getInt("exitCode"));
                     if("installed".equals(state)) {
-                        Matcher m=FINGERPRINT.matcher(b.getString("stdout",""));
-                        if(m.find()) fingerprint=m.group(1);
-                        else state="pairing";
+                        fingerprint = SetupRecovery.installFingerprint(b.getString("stdout", ""));
+                        if (fingerprint == null) state="pairing";
                     }
                 }
             }
         } catch(RuntimeException ignored) { state="failed"; }
         SharedPreferences.Editor update=finished(p, action, state);
         if(fingerprint!=null) update.putString("fingerprint",fingerprint).putString("asset_digest",p.getString("pending_digest",null)).putBoolean("installed",true);
-        update.commit();
+        boolean saved = update.commit();
+        if (rePair != null && SetupRecovery.accepts(rePair.nonce, uri.getLastPathSegment())
+                && (!saved || !rePair.verify(uri.getLastPathSegment(), fingerprint, SystemClock.elapsedRealtime()) || rePair.unchanged()))
+            rePair = null;
     }
 }

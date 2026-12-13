@@ -24,6 +24,9 @@ final class TermuxLaunchSlots {
     }
     private TermuxLaunchState finish(TermuxLaunchState s,Integer err,Integer exit) {
         String state=TermuxLaunchState.result(err,exit);
-        return new TermuxLaunchState(state,s.issued,s.operation,null,"failed".equals(state)?"command_failed":null);
+        String error="failed".equals(state)?"command_failed":null;
+        if ("stop".equals(s.operation) && Integer.valueOf(-1).equals(err) && Integer.valueOf(31).equals(exit))
+            error="session_changed";
+        return new TermuxLaunchState(state,s.issued,s.operation,null,error);
     }
 }

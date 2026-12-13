@@ -43,9 +43,9 @@ enum TermuxCommand {
     String[] arguments(List<String> ids) {
         return arguments(ids, null);
     }
-    String[] arguments(List<String> ids, String replaceRun) {
-        if (replaceRun != null && (!isTest() || !validRun(replaceRun)))
-            throw new IllegalArgumentException("Invalid run replacement");
+    String[] arguments(List<String> ids, String expectedRun) {
+        if (expectedRun != null && ((!isTest() && this != STOP) || !validRun(expectedRun)))
+            throw new IllegalArgumentException("Invalid session guard");
         if (ids.size() > MAX_TARGETS || ("usb".equals(transport()) && ids.size() > 1)
                 || (isTest() && ids.isEmpty()) || (this == STATUS && !ids.isEmpty()))
             throw new IllegalArgumentException("Invalid target selection");
@@ -57,9 +57,9 @@ enum TermuxCommand {
             result.add("--udid");
             result.add(id);
         }
-        if (replaceRun != null) {
-            result.add("--replace-run");
-            result.add(replaceRun);
+        if (expectedRun != null) {
+            result.add(this == STOP ? "--expected-run" : "--replace-run");
+            result.add(expectedRun);
         }
         return result.toArray(new String[0]);
     }

@@ -82,6 +82,10 @@ The Termux worker sends latitude and longitude to the selected iPad or iPhone ov
 
 The inertial estimate has no fixed duration or model-uncertainty cutoff. It needs a valid GNSS anchor and continuous usable motion data. Its uncertainty grows during propagation and is a model estimate with an uncalibrated confidence level. [INS validity and diagnostics](adaptive-core.md)
 
+A Bluetooth observation can resume after a brief switch to a phone measurement only while the helper continuously reports the same eligible fix. The bridge retains its original sample time. A changed receiver, sample or helper session, deselection, disconnection, expiry or failed authentication breaks continuity. A GPS fix delayed by more than 1.5 seconds can still qualify for measured position selection while leaving the magnetic reference and a valid INS solution intact.
+
+After activation, a bridge-started helper requires authenticated `snapshot` requests. After 15 seconds without polling it closes the listener and stops bridge-only collection. Manually started positioning and independent test logs can continue. Termux removes the shared temporary `fix.json` when all targets exit and checks for leftovers on the next start. Pending cleanup records, final session status and saved test logs are retained.
+
 ## Safe testing and reporting
 
 Use a test device with Developer Mode and required trust/pairing configured. Confirm the selected device and transport before starting a test; stop the bridge afterwards and independently verify that normal location has returned. Disconnects may prevent cleanup. Hardware behavior, OS versions, permissions, background restrictions and device pairing can affect results.

@@ -38,11 +38,11 @@ final class NativeMotionSensors implements SensorEventListener {
     private double pressureHpa=Double.NaN;
     private final Listener listener;
     private final Object lock = new Object();
-    private boolean started, rotationRegistered, accelerationRegistered, referenceValid, referenceAltitudeAssumed;
-    private long rotationTime, referenceTime, samples, rejected;
+    private boolean started, rotationRegistered, accelerationRegistered;
+    private long rotationTime, samples, rejected;
     private int rotationAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE, accelerationAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE;
     private String state = "stopped", headingAccuracy = "unknown";
-    private double declination;
+    private final MotionReference reference = new MotionReference();
     private final MotionOrientationHistory orientations = new MotionOrientationHistory();
     private final MotionAccelerationGate accelerationGate = new MotionAccelerationGate();
     private final SensorRetryState retry = new SensorRetryState();
@@ -88,13 +88,7 @@ final class NativeMotionSensors implements SensorEventListener {
     void setReference(double lat, double lon, double altitudeMeters, long utcMillis, long elapsedNanos, boolean altitudeKnown) {
         final long generation;
         synchronized(lock) { if (!desiredRunning) return; generation=lifecycle; }
-        runMain(() -> {
-            synchronized(lock) {
-                if (!desiredRunning || lifecycle!=generation || activeLifecycle!=generation
-                        || !started || !rotationRegistered || !accelerationRegistered) return;
-            }
-            referenceMain(lat,lon,altitudeMeters,utcMillis,elapsedNanos,altitudeKnown,generation);
-        });
+        runMain(() -> referenceMain(lat,lon,altitudeMeters,utcMillis,elapsedNanos,altitudeKnown,generation));
     }
     private void runMain(Runnable task) { if (Looper.myLooper() == Looper.getMainLooper()) task.run(); else main.post(task); }
     private void invalidate(String reason) {
@@ -164,8 +158,8 @@ final class NativeMotionSensors implements SensorEventListener {
     private void stopMain() {
         if (manager != null) manager.unregisterListener(this);
         synchronized(lock) {
-            started=false; rotationRegistered=false; accelerationRegistered=false; referenceValid=false;
-            rotationTime=0; accelerationGate.clear(); referenceTime=0; orientations.clear();
+            started=false; rotationRegistered=false; accelerationRegistered=false; reference.clear();
+            rotationTime=0; accelerationGate.clear(); orientations.clear();
             rotationAccuracy=SensorManager.SENSOR_STATUS_UNRELIABLE; accelerationAccuracy=SensorManager.SENSOR_STATUS_UNRELIABLE;
             headingAccuracy="unknown"; state="stopped";
             gravityValues=null; magneticValues=null; gravityTime=magneticTime=pressureTime=0;
@@ -176,20 +170,14 @@ final class NativeMotionSensors implements SensorEventListener {
         listener.onInvalidated("stopped");
     }
     private void referenceMain(double lat,double lon,double altitude,long utc,long elapsed,boolean altitudeKnown,long lifecycleToken) {
-        long now=SystemClock.elapsedRealtimeNanos();
-        if (!Double.isFinite(lat) || Math.abs(lat)>90 || !Double.isFinite(lon) || Math.abs(lon)>180
-                || !Double.isFinite(altitude) || utc<=0 || elapsed<=0 || elapsed>now || now-elapsed>1_500_000_000L) {
-            synchronized(lock) { if (!desiredRunning || lifecycle!=lifecycleToken || activeLifecycle!=lifecycleToken) return; referenceValid=false; }
-            invalidate("invalid_reference"); return;
-        }
-        double actualAltitude=altitudeKnown ? altitude : 0;
-        double d=new GeomagneticField((float)lat,(float)lon,(float)actualAltitude,utc).getDeclination();
-        if (!Double.isFinite(d)) { synchronized(lock) { if (!desiredRunning || lifecycle!=lifecycleToken || activeLifecycle!=lifecycleToken) return; referenceValid=false; } invalidate("invalid_reference"); return; }
+        boolean usable;
         synchronized(lock) {
             if (!desiredRunning || lifecycle!=lifecycleToken || activeLifecycle!=lifecycleToken || !started || !rotationRegistered || !accelerationRegistered) return;
-            if (referenceValid && elapsed<=referenceTime) return;
-            declination=d; referenceTime=elapsed; referenceValid=true; referenceAltitudeAssumed=!altitudeKnown;
+            usable = reference.update(lat, lon, altitude, utc, elapsed, altitudeKnown,
+                    SystemClock.elapsedRealtimeNanos(), () -> new GeomagneticField((float)lat, (float)lon,
+                            altitudeKnown ? (float)altitude : 0, utc).getDeclination());
         }
+        if (!usable) invalidate("invalid_reference");
     }
     @Override public void onAccuracyChanged(Sensor sensor,int accuracy) {
         if (Looper.myLooper()!=Looper.getMainLooper()) { main.post(() -> onAccuracyChanged(sensor,accuracy)); return; }
@@ -279,14 +267,14 @@ final class NativeMotionSensors implements SensorEventListener {
         if(degradedRotation && !MotionSensorPolicy.magneticValid(magneticValues,magneticAccuracy,magneticTime,t)) { synchronized(lock) {orientations.clear();} invalidate("magnetic_unavailable");return; }
         float[] current; double d, angularSpeed; String issue=null;
         synchronized(lock) {
-            String decision=accelerationGate.observe(t,referenceTime,now,referenceValid);
+            String decision=accelerationGate.observe(t,reference.elapsedNanos(),now,reference.valid());
             if ("ignore".equals(decision)) return;
             if (!"accept".equals(decision)) issue=decision;
             else accelerationAccuracy=event.accuracy;
             current=orientations.at(t);
             angularSpeed=orientations.angularSpeedAt(t);
             if (issue==null && (current==null || rotationAccuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM)) issue="direction_unavailable";
-            d=declination;
+            d=reference.declination();
         }
         if (issue!=null) { invalidate(issue); return; }
         try {
@@ -315,13 +303,13 @@ final class NativeMotionSensors implements SensorEventListener {
                     .put("degraded",degradedRotation || gravityFallback || !"known".equals(headingAccuracy))
                     .put("request_hz",20).put("prediction_horizon_s",JSONObject.NULL)
                     .put("uncertainty_growth_scale",uncertaintyGrowthScale())
-                    .put("reference_age_s",referenceValid?(SystemClock.elapsedRealtimeNanos()-referenceTime)/(double)SECOND:JSONObject.NULL)
+                    .put("reference_age_s",reference.valid()?(SystemClock.elapsedRealtimeNanos()-reference.elapsedNanos())/(double)SECOND:JSONObject.NULL)
                     .put("pressure_state",!started?"stopped":!pressureRegistered?"unavailable":pressureTime==0?"waiting":SystemClock.elapsedRealtimeNanos()-pressureTime>5*SECOND?"stale":"active")
                     .put("pressure_hpa",pressureTime==0 || SystemClock.elapsedRealtimeNanos()-pressureTime>5*SECOND?JSONObject.NULL:pressureHpa)
                     .put("rotation_registered",rotationRegistered).put("acceleration_registered",accelerationRegistered)
                     .put("rotation_accuracy",rotationAccuracy).put("acceleration_accuracy",accelerationAccuracy)
-                    .put("heading_accuracy",headingAccuracy).put("reference_valid",referenceValid)
-                    .put("reference_altitude_assumed",referenceValid && referenceAltitudeAssumed)
+                    .put("heading_accuracy",headingAccuracy).put("reference_valid",reference.valid())
+                    .put("reference_altitude_assumed",reference.valid() && reference.altitudeAssumed())
                     .put("samples",samples).put("rejected",rejected); }
             catch (Exception impossible) { return new JSONObject(); }
         }
