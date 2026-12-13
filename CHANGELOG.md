@@ -2,7 +2,7 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
-## Unreleased
+## 0.8.6
 
 - A disconnect detected while sending a clear command or shortly afterwards leaves cleanup pending and blocks a direct switch to a link test. The device does not acknowledge this command. Check normal location on the receiver.
 - Disconnecting one or all receivers now checks the session selected in the picker. Send status, source and sample age track the last completed send.
