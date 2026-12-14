@@ -49,6 +49,7 @@ final class DashboardCatalog {
         add("上一行", "Previous row", "前の行", "이전 행", "Предыдущая строка", "Fila anterior");
         add("下一行", "Next row", "次の行", "다음 행", "Следующая строка", "Fila siguiente");
         add("上一页", "Previous page", "前のページ", "이전 페이지", "Предыдущая страница", "Página anterior");
+        add("返回上次查看的页面", "Return to the last page viewed", "直前に見たページに戻る", "직전에 본 페이지로 돌아가기", "Вернуться к последней просмотренной странице", "Volver a la última página visitada");
         add("下一页", "Next page", "次のページ", "다음 페이지", "Следующая страница", "Página siguiente");
         add("调亮屏幕", "Increase brightness", "画面を明るくする", "화면 밝게", "Увеличить яркость", "Subir brillo");
         add("调暗屏幕", "Decrease brightness", "画面を暗くする", "화면 어둡게", "Уменьшить яркость", "Bajar brillo");

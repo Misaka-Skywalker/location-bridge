@@ -11,12 +11,12 @@ import java.util.function.Consumer;
 /** The navigation and numeric keys share a bank, independent of the six alphabet rows. */
 final class McduKeyboard extends LinearLayout {
     private static final String[][] NAVIGATION = {
-            {"MODE", "STD"},
+            {"RETURN", "STD"},
             {"←", "↑"},
             {"→", "↓"}
     };
     private static final String[][] DESCRIPTIONS = {
-            {"界面模式", "普通模式"},
+            {"返回上次查看的页面", "普通模式"},
             {"上一页", "上一行"},
             {"下一页", "下一行"}
     };

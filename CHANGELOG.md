@@ -2,6 +2,10 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 1.1.1
+
+- On the Pro keypad, **RETURN** replaces **MODE** and goes back to the last page viewed. **STD** still switches directly to Standard. The arrow keys keep their fixed page order.
+
 ## 1.1.0
 
 - Standard mode puts setup, permission requests or the location switch on the home screen. Connect and Disconnect remain separate actions.

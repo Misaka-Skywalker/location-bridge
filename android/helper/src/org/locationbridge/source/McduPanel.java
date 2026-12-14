@@ -16,7 +16,7 @@ import android.widget.TextView;
 import org.json.JSONObject;
 import java.util.EnumMap;
 import java.util.function.Consumer;
-import org.locationbridge.source.McduPages.Page;
+import org.locationbridge.source.McduNavigation.Page;
 
 /** Six pairs of line keys around one continuous display. Only explicit prompts run commands. */
 final class McduPanel extends DashboardPanel {
@@ -34,6 +34,7 @@ final class McduPanel extends DashboardPanel {
     private final boolean paired;
     // Retained only by the live activity, never written into preferences, logs or saved state.
     static final class Memory {
+        final McduNavigation navigation=new McduNavigation();
         String entry="";
         int brightness=4;
     }
@@ -215,6 +216,10 @@ final class McduPanel extends DashboardPanel {
         scratch.setAlpha(alpha);
     }
     private void go(Page destination) {
+        memory.navigation.remember(page,destination);
+        showPage(destination);
+    }
+    private void showPage(Page destination) {
         selectedRow=-1;
         page=destination;
         drawPage();
@@ -229,7 +234,7 @@ final class McduPanel extends DashboardPanel {
                 selectedRow=selectedRow<0?(increment<0?5:0):Math.floorMod(selectedRow+increment,6);
                 refreshScratch();
                 return;
-            case "MODE":actions.run("DISPLAY");return;
+            case "RETURN":showPage(memory.navigation.back());return;
             case "STD":actions.run("MODE");return;
             default:write(McduFormat.edit(memory.entry,key));
         }

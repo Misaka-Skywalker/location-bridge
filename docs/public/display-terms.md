@@ -4,9 +4,9 @@
 
 ## Standard and Pro modes
 
-The app starts in **Standard**. Tap **Pro** at the top right to enter the instrument panel. Use **STD** to return, or choose **MODE** or **Settings → Display mode**. The app remembers the selection. Both modes share the same location, INS, logging and connection state. Standard uses a pin for its launcher icon. Pro keeps the 1.0 navigation display.
+The app starts in **Standard**. Tap **Pro** at the top right to enter the instrument panel. Press **STD** to return to Standard. You can also switch modes in **Settings → Display mode**. The app remembers the selection. Both modes share the same location, INS, logging and connection state. Standard uses a pin for its launcher icon. Pro keeps the 1.0 navigation display.
 
-**POS** shows current position, **GNSS** altitude and speed, **INS** estimates and corrections, **SYS** providers and sensors, **RX** satellite observations, **LINK** bridge reports and **DATA** raw measurements. **MCDU MENU** opens the index. Left and right change pages. Up and down select a row. Tap a reading or its line key for details. Prompts with angle brackets run the indicated action. Hold a side key for its localized description.
+**POS** shows current position, **GNSS** altitude and speed, **INS** estimates and corrections, **SYS** providers and sensors, **RX** satellite observations, **LINK** bridge reports and **DATA** raw measurements. **MCDU MENU** opens the index. **RETURN** goes back to the last page you viewed. With no history it goes to **POS**. Left and right follow the fixed page order. Up and down select a row. Tap a reading or its line key for details. Prompts with angle brackets run the indicated action. Hold a side key for its localized description.
 
 The bottom line holds up to 24 characters. Use the keypad or tap a reading and choose **↓ SCRATCHPAD** to insert the displayed value. **CLR** deletes the last character. Hold to clear the line. The scratchpad stays in memory for this session and never changes the location. **BRT / DIM** adjust instrument brightness only.
 

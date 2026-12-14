@@ -2,6 +2,7 @@ package org.locationbridge.source;
 
 import org.json.JSONObject;
 import java.util.Locale;
+import org.locationbridge.source.McduNavigation.Page;
 
 import static org.locationbridge.source.DashboardPanel.obj;
 import static org.locationbridge.source.DashboardPanel.str;
@@ -9,21 +10,6 @@ import static org.locationbridge.source.McduFormat.NONE;
 
 /** The fixed legends are instrument mnemonics. Tap either a field or its line key for local text. */
 final class McduPages {
-    enum Page {
-        POS("POS MONITOR","位置"), GNSS("GPS MONITOR","高度速度"), INS("INS MONITOR","惯性"),
-        SYS("SYSTEM STATUS","系统"), RX("GNSS STATUS","接收机"), LINK("BRIDGE STATUS","桥接状态"),
-        DATA("POSITION DATA","数据详情"), MENU("MCDU MENU","定位与连接");
-        final String title, description;
-        Page(String title,String key){this.title=title;description=key;}
-        static Page from(String name) {
-            for(Page p:values()) if(p.name().equals(name)) return p;
-            return POS;
-        }
-        Page step(int by) {
-            int n=MENU.ordinal();
-            return values()[Math.floorMod((this==MENU?(by>0?-1:0):ordinal())+by,n)];
-        }
-    }
     private final McduPanel panel;
     private JSONObject snapshot, sample, height, motion, inertial, estimate, correction, sensors;
     private boolean running, enabled, permission, predicted, disputed, paired;
