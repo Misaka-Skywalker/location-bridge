@@ -16,6 +16,13 @@ class DashboardLauncherTests(unittest.TestCase):
         main = app.find(f"activity[@{ANDROID}name='.MainActivity']")
         self.assertEqual(main.get(ANDROID + 'exported'), 'true')
         self.assertEqual(main.get(ANDROID + 'enabled', 'true'), 'true')
+        # Android can finish an activity when its launcher alias is disabled.
+        # Only a short-lived entry point may run under a switchable alias.
+        entry = app.find(f"activity[@{ANDROID}name='.LauncherActivity']")
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.get(ANDROID + 'taskAffinity'), '')
+        self.assertEqual(entry.get(ANDROID + 'excludeFromRecents'), 'true')
+        self.assertEqual(entry.get(ANDROID + 'noHistory'), 'true')
 
         launchers = []
         for component in app:
@@ -24,8 +31,8 @@ class DashboardLauncherTests(unittest.TestCase):
                     continue
                 self.assertIsNotNone(intent.find(f"action[@{ANDROID}name='android.intent.action.MAIN']"))
                 self.assertEqual(component.tag, 'activity-alias')
-                self.assertLess(list(app).index(main), list(app).index(component))
-                self.assertEqual(component.get(ANDROID + 'targetActivity'), '.MainActivity')
+                self.assertLess(list(app).index(entry), list(app).index(component))
+                self.assertEqual(component.get(ANDROID + 'targetActivity'), '.LauncherActivity')
                 self.assertEqual(component.get(ANDROID + 'exported'), 'true')
                 name = component.get(ANDROID + 'name')
                 launchers.append(name)
