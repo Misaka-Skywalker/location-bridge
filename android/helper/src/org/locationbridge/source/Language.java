@@ -21,3 +21,10 @@ final class Language {
     static Locale locale() { return "zh".equals(selected)?Locale.SIMPLIFIED_CHINESE:Locale.forLanguageTag(selected); }
     static String tr(String chinese) { return LanguageCatalog.translate(chinese,selected); }
 }
+
+/** Read the current selection on every lookup, including after a language change. */
+final class DashboardText {
+    static String get(String chinese) {
+        return DashboardCatalog.translate(chinese, Language.code());
+    }
+}

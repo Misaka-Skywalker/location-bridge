@@ -2,12 +2,20 @@
 
 [English](display-terms.md) · [首页](../../README.zh-CN.md)
 
-英文界面采用简洁仪表标签，页面、状态和操作键使用大写；权限说明保留完整句子。这是一套显示约定，并非对某型飞机系统的复刻。
+## 普通模式和 Pro 模式
+
+默认打开**普通模式**。点右上角的 **Pro 模式**进入仪表。按 **STD** 回到普通模式，也可以从 **MODE** 或**设置 → 界面模式**选择。系统会保存选择。两种模式共用定位、惯导、日志与连接状态。桌面图标分别为定位图钉和 1.0 的导航显示图标。
+
+Pro 的 **POS** 看当前位置，**GNSS** 看高度和速度，**INS** 看推算与校正，**SYS** 看定位服务和传感器，**RX** 看卫星观测，**LINK** 看桥接报告，**DATA** 看原始测量。**MCDU MENU** 打开目录。左右箭头翻页，上下箭头选行。点读数或对应的横线键可查看详情，带尖括号的提示会直接执行所标操作。长按侧键可查看本地化说明。
+
+字母和数字键可在底行记下最多 24 个字符。点读数后可用 **↓ SCRATCHPAD** 将显示值带入底行。**CLR** 删除末尾字符，长按清空。暂记内容只留在当前会话的内存里，不会写入定位数据。**BRT / DIM** 只调节仪表显示亮度。
+
+## 读数
 
 | 标签 | 本应用中的含义 |
 | --- | --- |
-| POS / LAT / LON | 位置／纬度／经度。 |
-| GS | 地速，同时显示 km/h 和 kts，不是空速。 |
+| POS / LAT / LONG | 位置／纬度／经度。 |
+| GS | 对地速度。Pro 以节为主，点开可同时查看 km/h 和 kts。 |
 | TRK TRUE / TRK MAG | 相对真北／磁北的运动方向，不是飞机或手机的机头朝向。 |
 | MAG VAR (EST) | Android 磁场模型估计的磁差；真航迹转磁航迹的计算以东偏为正。 |
 | WGS84 ELLIP ALT | 相对 WGS84 椭球面的高度，同时显示米和英尺。 |
@@ -16,7 +24,7 @@
 | INS EPU | Estimated Position Uncertainty，当前惯导模型估计的位置不确定度；置信水平尚未标定，不等同于已验证的 95% 包含界限、ANP、HFOM 或保护级输出。 |
 | LAST POS Δ | 上次校准前，惯导位置减去同一时刻 GNSS 位置的差；其中也包含 GNSS 本身的不确定性。 |
 | ΔE (+E) / ΔN (+N) | 该位置差的东西／南北分量，正值分别表示偏东／偏北。 |
-| GNSS UPD AGE / POS Δ AGE | 距最近一次 GNSS 校准的时间。若偏差记录来自更早一次校准，惯导页会单独显示那条记录的龄期。 |
+| GNSS AGE / POS Δ AGE | 距最近一次 GNSS 校准的时间。若偏差记录来自更早一次校准，惯导页会单独显示那条记录的龄期。 |
 | ALIGN WAIT / ALIGNED / IN USE | 等待有效 GNSS 校准点／已初始化推算／惯导已被选作输出。ALIGNED 不表示当前一定使用惯导输出。 |
 | ON / OFF | 功能已启用／停用，不表示硬件适航或完好性。 |
 | UNKNOWN / UNAVAIL / NO DATA | 状态未知／资源不可用／缺少测量。读数暂缺时，在字段原位显示 `---`。 |
@@ -26,8 +34,9 @@
 | RX / TX | 接收／发送；LAST TX 指桥接进程报告的上次已应用来源，不只是手机当前选源。 |
 | BLE / RSSI / MTU | 低功耗蓝牙／接收信号强度指示／最大传输单元，保留协议原意。 |
 | DESELECT / RESELECT | 拒选／恢复蓝牙定位的使用资格，同时保持蓝牙连接。 |
+| REPORT AGE / FIX AGE | 报告生成至今的时长／上次已发送测点自采样至今的时长。报告过期后仅保留报告龄期。 |
 | LSK | 行选键，即操作文字旁的侧键。 |
 
-**POS START / POS STOP** 启动或停止安卓本机定位。**ENABLE INS / DISABLE INS** 开启或关闭惯导。**CONNECT / DISCONNECT** 连接或断开 iPad 或 iPhone，可在状态栏确认是否已连通。**SETUP** 打开设置。
+**POS START / POS STOP** 启动或停止安卓本机定位。**INS ON / INS OFF** 开启或关闭惯导。**CONNECT / DISCONNECT** 连接或断开 iPad 或 iPhone，可在状态栏确认是否已连通。**SET** 打开设置，**SETUP** 打开配置向导。
 
 GS、TRK、GNSS、INS 等用词参考 [FAA 航空缩写](https://www.faa.gov/air_traffic/publications/atpubs/cnt_html/chap2_section_2.html)，EPE／EPU／ANP 的术语参考 [FAA 导航资料](https://www.faa.gov/air_traffic/publications/atpubs/AIM/aim0102.html)。来源报告的位置、高度、速度与精度遵循 [Android Location](https://developer.android.com/reference/android/location/Location) 定义。改名不会改变计算方法或置信水平。

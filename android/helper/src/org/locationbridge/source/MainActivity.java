@@ -18,7 +18,11 @@ import java.util.Date;
 import java.text.DateFormat;
 
 public final class MainActivity extends Activity {
-    private McduPanel panel;
+    private DashboardPanel panel;
+    private boolean pro, panelPaired;
+    private String instrumentPage="POS";
+    private McduPanel.Memory instrumentMemory;
+    private static final String DISPLAY="dashboard", PRO="pro";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean bridgeStart;
     private long bridgeDeadline;
@@ -52,9 +56,12 @@ public final class MainActivity extends Activity {
         }
         receiveCandidate(getIntent());
         receiveBridgeStart(getIntent());
-        getWindow().setStatusBarColor(McduPanel.BODY);
-        getWindow().setNavigationBarColor(McduPanel.BODY);
-        buildPanel(state == null ? "POS" : state.getString("instrument_page", "POS"));
+        Object retained=getLastNonConfigurationInstance();
+        instrumentMemory=retained instanceof McduPanel.Memory?(McduPanel.Memory)retained:new McduPanel.Memory();
+        pro=getSharedPreferences(DISPLAY,MODE_PRIVATE).getBoolean(PRO,false);
+        LauncherIcon.sync(this,pro);
+        if(state!=null) instrumentPage=state.getString("instrument_page","POS");
+        buildPanel();
         if (AuthProtocol.isHex64(candidateToken)) confirmPairing();
         else returnToSetupIfNeeded();
         if (bridgeStart) {
@@ -62,29 +69,47 @@ public final class MainActivity extends Activity {
             else requestPermissionsIfNeeded();
         }
     }
+    @Override public Object onRetainNonConfigurationInstance(){return instrumentMemory;}
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putString("instrument_page", panel.currentPage());
+        state.putString("instrument_page", instrumentPage);
         state.putString("export_log_name", exportLogName);
         state.putBoolean("pending_log_start", pendingLogStart);
         state.putBoolean("pending_directory_permission", pendingDirectoryPermission);
         if(pendingTermuxCommand!=null) state.putString("pending_termux_command",pendingTermuxCommand.name());
     }
-    private void buildPanel(String currentPage) {
+    private boolean isPaired() {
+        return AuthProtocol.isHex64(getSharedPreferences(PREFS,MODE_PRIVATE).getString(TOKEN,null));
+    }
+    private void buildPanel() {
+        panelPaired=isPaired();
         ScrollView scroll=new ScrollView(this);
-        panel=new McduPanel(this,this::runPanelAction,()->scroll.scrollTo(0,0));
-        panel.selectPage(currentPage);
-        scroll.setFillViewport(true);
-        scroll.addView(panel);
-        LinearLayout root=new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(McduPanel.BODY);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        if (!AuthProtocol.isHex64(getSharedPreferences(PREFS,MODE_PRIVATE).getString(TOKEN,null))) {
-            root.addView(panel.actionKey(setupText(SetupText.Key.TITLE),this::openSetup),new LinearLayout.LayoutParams(-1,-2));
+        if(pro) {
+            McduPanel instrument=new McduPanel(this,this::runPanelAction,panelPaired,instrumentPage,page->{
+                instrumentPage=page;
+                scroll.scrollTo(0,0);
+            });
+            instrument.attachMemory(instrumentMemory);
+            panel=instrument;
+        } else {
+            panel=new NormalPanel(this,this::runPanelAction,panelPaired);
         }
-        root.addView(panel.pageBar,new LinearLayout.LayoutParams(-1,-2));
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
+        FrameLayout root=new FrameLayout(this);
+        int body=pro?McduPanel.BODY:NormalPanel.BODY;
+        root.setBackgroundColor(body);
+        getWindow().setStatusBarColor(body);
+        getWindow().setNavigationBarColor(body);
+        int light=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        int limit=Math.round((pro?524:640)*getResources().getDisplayMetrics().density);
+        int width=getResources().getDisplayMetrics().widthPixels>limit?limit:-1;
+        root.addView(scroll,new FrameLayout.LayoutParams(width,-1,android.view.Gravity.CENTER_HORIZONTAL));
         setContentView(root);
+        android.view.WindowInsetsController controller=getWindow().getInsetsController();
+        if(controller!=null) controller.setSystemBarsAppearance(pro?0:light,light);
         // Respect status/navigation bars on devices enforcing edge-to-edge layouts.
         root.setOnApplyWindowInsetsListener((view,insets)->{
             android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars());
@@ -179,7 +204,7 @@ public final class MainActivity extends Activity {
                         if(saved) candidateToken=null;
                         Toast.makeText(this,saved?Language.tr("配对成功"):Language.tr("配对信息保存失败"),Toast.LENGTH_LONG).show();
                         updatePairStatus();
-                        if(saved) buildPanel(panel.currentPage());
+                        if(saved) buildPanel();
                         if(saved && getSharedPreferences("setup_wizard",MODE_PRIVATE).getBoolean("active",false)) {
                             Intent resume=new Intent(this,SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                             startActivity(resume);
@@ -197,12 +222,26 @@ public final class MainActivity extends Activity {
             case "SETUP_WIZARD": openSetup();break;
             case "PAIR_NEW": openPairDevice();break;
             case "LOC": startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));break;
+            case "MODE":
+                pro=!pro;
+                getSharedPreferences(DISPLAY,MODE_PRIVATE).edit().putBoolean(PRO,pro).apply();
+                buildPanel();
+                LauncherIcon.sync(this,pro);
+                break;
+            case "DISPLAY":
+                pickerBuilder().setTitle(DashboardText.get("界面模式"))
+                        .setSingleChoiceItems(new String[]{DashboardText.get("普通模式"), DashboardText.get("专业模式")},
+                            pro?1:0,(dialog,index)->{
+                                dialog.dismiss();
+                                if((index==1)!=pro) runPanelAction("MODE");
+                            }).setNegativeButton(Language.tr("返回"),null).show();
+                break;
             case "SETTINGS":
                 boolean paired=getSharedPreferences(PREFS,MODE_PRIVATE).contains(TOKEN);
-                String[] labels={setupText(SetupText.Key.TITLE),Language.tr("测试日志"),Language.tr("定位和通知权限"),Language.tr(paired?"Termux 配对信息":"与 Termux 配对"),Language.tr("系统定位设置"),Language.tr("GNSS 连续跟踪"),Language.tr("通过 USB 连接"),Language.tr("通过 Wi-Fi 连接"),pickerText(TargetPickerText.Key.PAIRED),setupText(SetupText.Key.PAIR_NEW),pickerText(TargetPickerText.Key.LINK_TEST),Language.tr("Termux 启动设置"),Language.tr("语言")};
-                String[] actions={"SETUP_WIZARD","LOG","AUTH","PAIR","LOC","TRACK","TERM","CONNECT_WIFI","PAIRED_DEVICES","PAIR_NEW","LINK_TEST","TERM_HELP","LANG"};
+                String[] labels={setupText(SetupText.Key.TITLE),DashboardText.get("界面模式"),Language.tr("测试日志"),Language.tr("定位和通知权限"),Language.tr(paired?"Termux 配对信息":"与 Termux 配对"),Language.tr("系统定位设置"),Language.tr("GNSS 连续跟踪"),Language.tr("通过 USB 连接"),Language.tr("通过 Wi-Fi 连接"),pickerText(TargetPickerText.Key.PAIRED),setupText(SetupText.Key.PAIR_NEW),pickerText(TargetPickerText.Key.LINK_TEST),Language.tr("Termux 启动设置"),Language.tr("语言")};
+                String[] actions={"SETUP_WIZARD","DISPLAY","LOG","AUTH","PAIR","LOC","TRACK","TERM","CONNECT_WIFI","PAIRED_DEVICES","PAIR_NEW","LINK_TEST","TERM_HELP","LANG"};
                 new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
-                        .setTitle(Language.tr("设置"))
+                        .setTitle(DashboardText.get("设置"))
                         .setItems(labels,(dialog,index)->runPanelAction(actions[index]))
                         .setNegativeButton(Language.tr("返回"),null).show();
                 break;
@@ -225,7 +264,7 @@ public final class MainActivity extends Activity {
                         .setSingleChoiceItems(LanguageCatalog.names(), LanguageCatalog.index(Language.code()), (dialog,index)->{
                             Language.set(this,index);
                             dialog.dismiss();
-                            buildPanel(panel.currentPage());
+                            buildPanel();
                             if (LocationService.instance != null) LocationService.instance.refreshNotification();
                             BleReceiverService.refreshNotification();
                         }).setNegativeButton(Language.tr("返回"),null).show();
@@ -695,11 +734,22 @@ public final class MainActivity extends Activity {
             shownLogError=logError;
             Toast.makeText(this,Language.tr("测试日志写入失败，请检查存储空间"),Toast.LENGTH_LONG).show();
         }
-        try {panel.update(service==null?null:service.snapshot(),fineGranted(),enabled,bridge);}
-        catch(Exception error){panel.update(null,fineGranted(),enabled,bridge);panel.fault(Language.tr("定位状态读取失败，请停止定位后重新启动"));}
+        JSONObject snapshot=null;
+        boolean failed=false;
+        if(service!=null) {
+            try { snapshot=service.snapshot(); }
+            catch(Exception error) {
+                failed=true;
+                snapshot=new JSONObject(java.util.Collections.singletonMap("running",true));
+            }
+        }
+        panel.render(snapshot,fineGranted(),enabled,bridge);
+        if(failed) panel.fault(Language.tr("定位状态读取失败，请停止定位后重新启动"));
     }
     @Override protected void onResume() {
-        super.onResume(); resumed=true; handler.post(refresh);
+        super.onResume(); resumed=true;
+        if(panelPaired!=isPaired()) buildPanel();
+        handler.post(refresh);
         if(resumeDirectoryView) {
             resumeDirectoryView=false;
             handler.post(()->{ if(resumed) requestDirectoryView(); });

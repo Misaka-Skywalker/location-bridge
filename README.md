@@ -21,6 +21,10 @@ To send to several paired devices, select them together over Wi-Fi. You can disc
 
 Disconnect before upgrading the helper. Update the Termux components in the final step of **Settings → Setup** before reconnecting. See [setup and troubleshooting](docs/public/app-launch.md) for pairing recovery after reinstalling Termux.
 
+## Switch dashboards
+
+The app starts in **Standard** mode. Tap **Pro** at the top right to open the instrument panel. Press **STD** to return, or use **Settings → Display mode**. The app remembers your choice and changes its launcher icon. Pro keeps the navigation display icon from 1.0. Switching dashboards leaves location, logging and bridge sessions running. [Instrument controls and terminology](docs/public/display-terms.md)
+
 ## Compatibility and limits
 
 - Fixed points and simulated tracks have been observed on an iPad over USB and Wi-Fi. The tested USB path runs without a LAN. An upgrade to 0.8.0 on Android preserved the paired-device directory and displayed the link-test confirmation. On an ARM64 phone running Android 16, the signed 1.0.0 helper was installed over 0.8.5 and the instrument panel opened successfully. Fresh installs, simultaneous delivery to physical devices and an iPhone receiving the simulated location still need end-to-end testing. Continuous real-world movement, long sessions and lock-screen operation remain unverified.

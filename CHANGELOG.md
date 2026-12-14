@@ -2,6 +2,13 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 1.1.0
+
+- Standard mode puts setup, permission requests or the location switch on the home screen. Connect and Disconnect remain separate actions.
+- Pro mode adds six pairs of line keys, a keypad and seven pages for position, altitude and speed, INS, system, receiver, bridge and raw data. Tap a reading for its full value and units.
+- Switching modes keeps services running and changes the launcher icon. Standard uses a location pin and Pro retains the 1.0 navigation display.
+- Updated all six languages, including Pro field descriptions, tooltips and accessibility labels.
+
 ## 1.0.0
 
 - After GNSS initialization, the INS can use consistent Android fused or network fixes to correct horizontal drift gradually. Position updates preserve the GNSS timestamp, velocity and accumulated model uncertainty. The INS page shows the source and age of the latest position aid.

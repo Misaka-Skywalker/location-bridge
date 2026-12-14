@@ -5,7 +5,7 @@ final class LinkTestText {
     private static final String[][] LABELS = {
         {"链路测试通过", "部分设备通过链路测试", "链路测试失败", "链路测试已取消"},
         {"Link test passed", "Link test partially passed", "Link test failed", "Link test cancelled"},
-        {"リンクテスト成功", "一部端末でリンクテスト成功", "リンクテスト失敗", "リンクテスト中止"},
+        {"リンクテスト成功", "一部デバイスでリンクテスト成功", "リンクテスト失敗", "リンクテスト中止"},
         {"링크 테스트 통과", "일부 기기 링크 테스트 통과", "링크 테스트 실패", "링크 테스트 취소됨"},
         {"Проверка связи пройдена", "Проверка связи пройдена частично", "Проверка связи не пройдена", "Проверка связи отменена"},
         {"Prueba de enlace superada", "Prueba de enlace superada parcialmente", "Prueba de enlace fallida", "Prueba de enlace cancelada"}
