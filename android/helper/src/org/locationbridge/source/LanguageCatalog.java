@@ -63,6 +63,8 @@ final class LanguageCatalog {
         EN.put("按原速度推算", "INS COAST");
         EN.put("已校准", "ALIGNED");
         EN.put("等待校准", "ALIGN WAIT");
+        EN.put("位置辅助来源", "POSITION AID");
+        EN.put("距上次位置辅助", "SINCE POS. AID");
         EN.put("距上次 GNSS 校准", "GNSS UPD AGE");
         EN.put("惯导纬度", "INS LAT");
         EN.put("惯导经度", "INS LON");

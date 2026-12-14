@@ -388,10 +388,10 @@ public final class LocationService extends Service {
         if (issue != null) { withdraw(name,issue,now); return; }
         if (!loc.hasAccuracy()) {
             policy.remove(name,now);nativeAltitude.remove(name);
+            deadReckoning.forgetReference(name);
             if ("gps".equals(name)) {
                 gnssAltitude.clear();
                 publication.clearGpsMotion();
-                deadReckoning.forgetReference(name);
             }
             return;
         }
@@ -401,10 +401,10 @@ public final class LocationService extends Service {
             String reason=policy.sourceReason(name,now);
             if ("jump".equals(reason) || "inaccurate".equals(reason) || "invalid".equals(reason)) {
                 nativeAltitude.remove(name);
+                deadReckoning.forgetReference(name);
                 if ("gps".equals(name)) {
                     gnssAltitude.clear();
                     publication.clearGpsMotion();
-                    deadReckoning.forgetReference(name);
                 }
             }
             return;
@@ -547,6 +547,8 @@ public final class LocationService extends Service {
                 .put("anchor_elapsed_realtime_nanos",p.anchorElapsed).put("prediction_age_ms",p.predictionAgeMillis)
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)
                 .put("speed_check",p.speedCheck)
+                .put("position_aid_source",p.positionAidSource==null?JSONObject.NULL:p.positionAidSource)
+                .put("position_aid_elapsed_ns",p.positionAidElapsed>0?p.positionAidElapsed:JSONObject.NULL)
                 .put("fused_velocity_update_ns",p.velocityAidElapsed>0?p.velocityAidElapsed:JSONObject.NULL)
                 .put("acceleration_coasting",p.accelerationCoasting).put("acceleration_coasted_ms",p.accelerationCoastedMillis);
         return sample;
@@ -556,6 +558,8 @@ public final class LocationService extends Service {
                 .put("accuracy_m",p.uncertaintyMeters).put("accuracy_kind","model_estimate")
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)
                 .put("speed_check",p.speedCheck)
+                .put("position_aid_source",p.positionAidSource==null?JSONObject.NULL:p.positionAidSource)
+                .put("position_aid_elapsed_ns",p.positionAidElapsed>0?p.positionAidElapsed:JSONObject.NULL)
                 .put("fused_velocity_update_ns",p.velocityAidElapsed>0?p.velocityAidElapsed:JSONObject.NULL)
                 .put("elapsed_realtime_nanos",p.elapsed).put("anchor_elapsed_realtime_nanos",p.anchorElapsed)
                 .put("prediction_age_ms",p.predictionAgeMillis)

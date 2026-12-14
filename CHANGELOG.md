@@ -2,8 +2,9 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
-## 0.9.0
+## 1.0.0
 
+- After GNSS initialization, the INS can use consistent Android fused or network fixes to correct horizontal drift gradually. Position updates preserve the GNSS timestamp, velocity and accumulated model uncertainty. The INS page shows the source and age of the latest position aid.
 - At high speed, the helper checks repeated GPS delivery delays against ground speed and the fused position before changing sources. Staggered sampling alone does not trigger a switch.
 - Track smoothing can now bridge a gap of up to 250 ms between the latest GNSS velocity and a newer fused fix. The helper checks at least six seconds of raw positions for agreement and retains the original timestamp and accuracy.
 - After at least five seconds of confirmed rest with reliable sensors, the helper can estimate horizontal acceleration bias. The correction lasts up to 30 seconds and clears sooner if the phone changes orientation or sensor readings stop. Drift can still accumulate during a GNSS outage.

@@ -23,7 +23,7 @@ Disconnect before upgrading the helper. Update the Termux components in the fina
 
 ## Compatibility and limits
 
-- Fixed points and simulated tracks have been observed on an iPad over USB and Wi-Fi. The tested USB path runs without a LAN. An upgrade to 0.8.0 on Android preserved the paired-device directory and displayed the link-test confirmation. Fresh installs, simultaneous delivery to physical devices and an iPhone receiving the simulated location still need end-to-end testing. Continuous real-world movement, long sessions and lock-screen operation remain unverified.
+- Fixed points and simulated tracks have been observed on an iPad over USB and Wi-Fi. The tested USB path runs without a LAN. An upgrade to 0.8.0 on Android preserved the paired-device directory and displayed the link-test confirmation. On an ARM64 phone running Android 16, the signed 1.0.0 helper was installed over 0.8.5 and the instrument panel opened successfully. Fresh installs, simultaneous delivery to physical devices and an iPhone receiving the simulated location still need end-to-end testing. Continuous real-world movement, long sessions and lock-screen operation remain unverified.
 - The simulation service receives **latitude and longitude only**. Altitude, accuracy and motion readings are available in the helper as display data or metadata. The Bluetooth receiver can also supply a location input when the phone has no usable fix. [Source selection, inertial fallback and display terms](docs/public/adaptive-core.md) · [Instrument labels](docs/public/display-terms.md)
 - Choose from English, Simplified Chinese, Japanese, Korean, Russian and Spanish in **Settings → Language**. The app saves your choice and applies it while the service runs.
 

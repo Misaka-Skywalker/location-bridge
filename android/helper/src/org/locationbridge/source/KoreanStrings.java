@@ -53,6 +53,8 @@ final class KoreanStrings {
         strings.put("按原速度推算", "기존 속도로 추정");
         strings.put("已校准", "보정됨");
         strings.put("等待校准", "보정 대기");
+        strings.put("位置辅助来源", "위치 보조 소스");
+        strings.put("距上次位置辅助", "마지막 위치 보조 후");
         strings.put("距上次 GNSS 校准", "마지막 GNSS 보정 후 경과");
         strings.put("惯导纬度", "관성 항법 위도");
         strings.put("惯导经度", "관성 항법 경도");

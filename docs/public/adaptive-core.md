@@ -62,6 +62,14 @@ Offline regression tests cover a one-hour synthetic track, growing uncertainty, 
 
 Root access is not required. The helper does not invoke `su` or modify a vendor HAL. The core has not been tested on a Redmi K60 Pro, and the same sensor availability, accuracy or performance should not be assumed across models.
 
+## Horizontal position updates during GNSS outages
+
+Starting with 1.0.0, an initialized INS can use raw Android fused and network fixes to limit horizontal drift. GNSS still supplies the initial position and ground speed. Android decides which inputs the fused provider uses, so a fused fix may include GNSS data. Bluetooth LNS reports lack a verified accuracy value for each position and remain a separate fallback.
+
+The helper matches each fix to the IMU trajectory at its measurement time. It requires at least three consistent observations from the same provider spanning at least one second. Identical coordinates cannot accumulate confirmations. Gaps over four seconds restart confirmation. Fixes must be at most 1.5 seconds old and more precise than the modeled INS uncertainty. Reported horizontal accuracy must be positive and within 25 m for fused or 50 m for network. Recently confirmed fused observations take precedence over network fixes.
+
+The helper applies a fraction of the offset, capped at 8 m per update. It preserves ground speed, course, the original GNSS time and accumulated uncertainty. Ground-speed checks use the unshifted trajectory. Once a correction is applied, the INS page shows the source and measurement age. The snapshot and navigation log include `position_aid_source` and `position_aid_elapsed_ns`. A new GNSS alignment clears the aid history. The GNSS residual then reflects the aided estimate at the time of the new fix.
+
 ## Checking ground speed during GNSS outages
 
 Version 0.6.4 compares INS displacement with time-matched fused or network fixes. Each provider has its own history. Repeated coordinates do not count. A substantial discrepancy over one interval can trigger **CHECK INS GS** when both fixes report horizontal accuracy within 150 m. When two successive intervals and their combined span disagree in the same direction beyond the position and speed margins, the panel shows **INS GS DISAGREE** and displays `---` for INS ground speed. Logs keep the raw speed and record `speed_check` as `no_alert`, `check`, or `disagree`. An independent speed check requires external observations.
@@ -80,6 +88,6 @@ Exports use UTF-8 JSONL with one object per line. Align streams using monotonic 
 | --- | --- |
 | `session_start`, `session_info`, `session_end` | Schema, app version and session bounds. The footer includes the total number of dropped records. Complete lines can be recovered after an interruption. |
 | `motion` | Subscribed device-frame motion streams, each capped at 20 Hz. Acceleration is in m/s², calibrated gyro rates in rad/s. Rotation vectors include a quaternion and reported heading accuracy in radians (−1 if unavailable). Data collection can precede INS alignment. |
-| `fix` | Accepted native GPS, fused and network measurements with time, coordinates, horizontal accuracy and available velocity, track and accuracy fields. `anchor_applied` marks a successful INS update. A time-matched pre-update residual is included when available. |
+| `fix` | Accepted native GPS, fused and network measurements with time, coordinates, horizontal accuracy and available velocity, track and accuracy fields. `anchor_applied` marks a successful GNSS alignment. A time-matched pre-update residual is included when available. |
 | `navigation` | Approximately one sample per second with native selection, provider states, satellite and sensor diagnostics, most recent anchor time, INS solution, estimated uncertainty and last position difference. Missing data is `null`. |
 | `samples_dropped`, `recording_stop` | Cumulative queue drops and the reason recording ended normally. Per-stream timestamps also expose sampling gaps. |

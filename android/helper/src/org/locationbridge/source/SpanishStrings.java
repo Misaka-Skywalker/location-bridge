@@ -55,6 +55,8 @@ final class SpanishStrings {
         strings.put("按原速度推算", "INS / ÚLTIMA VELOCIDAD");
         strings.put("已校准", "ALINEADO");
         strings.put("等待校准", "ESPERA DE ALINEACIÓN");
+        strings.put("位置辅助来源", "FUENTE AYUDA POS.");
+        strings.put("距上次位置辅助", "DESDE AYUDA POS.");
         strings.put("距上次 GNSS 校准", "DESDE CORR. GNSS");
         strings.put("惯导纬度", "LAT. INS");
         strings.put("惯导经度", "LONG. INS");

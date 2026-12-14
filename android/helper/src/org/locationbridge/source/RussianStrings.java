@@ -55,6 +55,8 @@ final class RussianStrings {
         strings.put("按原速度推算", "ИНС / ПОСЛЕДНЯЯ СКОРОСТЬ");
         strings.put("已校准", "ВЫСТАВКА ЗАВЕРШЕНА");
         strings.put("等待校准", "ОЖИДАНИЕ ВЫСТАВКИ");
+        strings.put("位置辅助来源", "ИСТ. ПОМОЩИ ПОЗ.");
+        strings.put("距上次位置辅助", "С ПОМОЩИ ПОЗ.");
         strings.put("距上次 GNSS 校准", "С КОРР. GNSS");
         strings.put("惯导纬度", "ШИРОТА ИНС");
         strings.put("惯导经度", "ДОЛГОТА ИНС");

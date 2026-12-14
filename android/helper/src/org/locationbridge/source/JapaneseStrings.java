@@ -53,6 +53,8 @@ final class JapaneseStrings {
         strings.put("按原速度推算", "元の速度で推算");
         strings.put("已校准", "校正済み");
         strings.put("等待校准", "校正待ち");
+        strings.put("位置辅助来源", "位置補助ソース");
+        strings.put("距上次位置辅助", "前回位置補助から");
         strings.put("距上次 GNSS 校准", "前回 GNSS 校正から");
         strings.put("惯导纬度", "慣性航法の緯度");
         strings.put("惯导经度", "慣性航法の経度");

@@ -151,7 +151,7 @@ final class McduPanel extends LinearLayout {
             bridgeHeading.setText(LinkTestText.result(Language.code(),test.optString("result"),test.optInt("confirmed"),test.optInt("total"))+via);
             if("passed".equals(test.optString("result"))) bridgeHeading.setTextColor(GREEN);
             showMessage(bridgeDetails,report.optBoolean("clear_pending") ? Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看")
-                    : "passed".equals(test.optString("result")) ? TargetPickerText.get(Language.code(),TargetPickerText.Key.CHECK_LOCATION) : "");
+                    : fresh && "passed".equals(test.optString("result")) ? TargetPickerText.get(Language.code(),TargetPickerText.Key.CHECK_LOCATION) : "");
             return;
         }
         if(!fresh){
@@ -334,6 +334,13 @@ final class McduPanel extends LinearLayout {
             row(1,Language.tr("惯导位置不确定度"),distance(ins,"accuracy_m",false),Language.tr("惯导地速"),disputed?"---":speed(ins,"speed_m_s"));
             row(2,Language.tr("上次校准位置差"),correctionDistance(correction,"distance_m",false),Language.tr("距上次 GNSS 校准"),elapsed(i,"last_anchor_elapsed_realtime_nanos"));
             row(3,Language.tr("东西差（+东）"),correctionDistance(correction,"east_m",true),Language.tr("南北差（+北）"),correctionDistance(correction,"north_m",true));
+            String aidSource=str(ins,"position_aid_source","");
+            long aidTime=ins==null?0:ins.optLong("position_aid_elapsed_ns",0);
+            long now=snapshot==null?0:snapshot.optLong("elapsed_realtime_nanos",0);
+            boolean hasAid=("fused".equals(aidSource) || "network".equals(aidSource)) && aidTime>0 && now>=aidTime;
+            rows[4].setVisibility(hasAid?VISIBLE:GONE);
+            if (hasAid) row(4,Language.tr("位置辅助来源"),Language.tr("fused".equals(aidSource)?"系统融合":"网络定位"),
+                    Language.tr("距上次位置辅助"),DisplayUnits.duration((now-aidTime)/1e9));
             if(correction!=null && correction.optLong("elapsed_realtime_nanos")!=i.optLong("last_anchor_elapsed_realtime_nanos"))
                 note=Language.tr("偏差记录龄期")+"  "+elapsed(correction,"elapsed_realtime_nanos");
         }else if(page.equals("SYS")){
