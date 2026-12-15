@@ -10,6 +10,8 @@ Location Bridge sends an Android phone’s location to an iPad or iPhone through
 
 ## Install and connect
 
+The download below points to the latest stable release. The [1.1.2-test pre-release](https://github.com/Misaka-Skywalker/location-bridge/releases/tag/v1.1.2-test) adds low-speed filtering and experimental coordinated-turn detection. [Read the limits before testing](docs/public/adaptive-core.md).
+
 Use an ARM64 phone running Android 12 or later and an iPad or iPhone for testing.
 
 1. [Download the Location Bridge APK](https://github.com/Misaka-Skywalker/location-bridge/releases/latest/download/location-bridge.apk) and install it on Android.

@@ -40,15 +40,28 @@ final class MotionOrientationHistory {
         if (angularRates.size()>MAX_GYRO_SAMPLES) angularRates.removeFirst();
     }
 
-    double angularSpeedAt(long time) {
+    private float[] recentRate(long time) {
         for (Iterator<AngularRate> recent=angularRates.descendingIterator();recent.hasNext();) {
             AngularRate sample=recent.next();
             if (sample.time>time) continue;
             if (time-sample.time>MAX_GYRO_GAP) break;
-            float[] rate=sample.device;
-            return Math.hypot(Math.hypot(rate[0],rate[1]),rate[2]);
+            return sample.device;
         }
-        return Double.NaN;
+        return null;
+    }
+
+    double angularSpeedAt(long time) {
+        float[] rate=recentRate(time);
+        return rate==null ? Double.NaN : Math.hypot(Math.hypot(rate[0],rate[1]),rate[2]);
+    }
+
+    double[] turnRatesAt(long time, float[] rotation, double declination) {
+        float[] rate=recentRate(time);
+        if (rate==null || rotation==null) return null;
+        double[] horizontal=MotionTransform.horizontal(rotation,rate,declination);
+        // Android's positive rotation about Up is counterclockwise. Track increases clockwise.
+        double clockwise=-(rotation[6]*rate[0]+rotation[7]*rate[1]+rotation[8]*rate[2]);
+        return new double[]{clockwise,horizontal[0],horizontal[1]};
     }
 
     float[] at(long time) {

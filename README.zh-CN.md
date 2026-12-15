@@ -10,6 +10,8 @@ Location Bridge 通过 Apple 的开发者位置模拟服务，将 Android 手机
 
 ## 安装与连接
 
+下方安装步骤默认下载稳定版。[1.1.2-test 预发布版](https://github.com/Misaka-Skywalker/location-bridge/releases/tag/v1.1.2-test) 增加低速滤波和实验性协调转弯识别。测试前请阅读[适用条件与限制](docs/public/adaptive-core.zh-CN.md)。
+
 准备一台运行 Android 12 或更高版本的 ARM64 手机，以及用于测试的 iPad 或 iPhone。
 
 1. [下载 Location Bridge APK](https://github.com/Misaka-Skywalker/location-bridge/releases/latest/download/location-bridge.apk)，安装到 Android 手机。

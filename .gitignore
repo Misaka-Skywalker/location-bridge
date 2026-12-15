@@ -8,6 +8,7 @@ __pycache__/
 !.env.example
 /results/
 flight-log-*.jsonl
+flight-log-*.ndjson
 /handoff/
 /tools/
 /ios/

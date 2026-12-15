@@ -82,11 +82,13 @@ public final class LocationService extends Service {
         inertialEnabled = getSharedPreferences("native_inertial", MODE_PRIVATE).getBoolean("enabled", true);
         motion = new NativeMotionSensors(this, new NativeMotionSensors.Listener() {
             @Override public void onSample(long elapsed, double east, double north, double magnitude, double angularSpeed,
-                                           float[] calibrationPose) {
+                                           float[] calibrationPose, double[] turnRates) {
                 synchronized (LocationService.this) {
                     if (running && inertialEnabled) {
                         deadReckoning.setUncertaintyGrowthScale(motion.uncertaintyGrowthScale());
                         deadReckoning.acceleration(elapsed,east,north,magnitude,angularSpeed,calibrationPose,
+                                turnRates==null?Double.NaN:turnRates[0],turnRates==null?Double.NaN:turnRates[1],
+                                turnRates==null?Double.NaN:turnRates[2],
                                 SystemClock.elapsedRealtimeNanos());
                     }
                 }
@@ -255,6 +257,7 @@ public final class LocationService extends Service {
             JSONObject sources = new JSONObject();
             for (String name : names) sources.put(name,errors.containsKey(name) ? errors.get(name) : policy.sourceReason(name,now));
             Selector.Fix fix = policy.currentFix(now);
+            PositionPublication.Output published=publication.lastOutput();
             JSONObject state = new JSONObject().put("type","navigation").put("elapsed_ns",now)
                     .put("utc_ms",System.currentTimeMillis()).put("ins_enabled",inertialEnabled)
                     .put("ins_state",inertialEnabled ? deadReckoning.observeReason(now) : "disabled")
@@ -263,6 +266,8 @@ public final class LocationService extends Service {
                     .put("last_correction",correctionJson(deadReckoning.lastDeviation()))
                     .put("selected_source",fix==null ? JSONObject.NULL : fix.source)
                     .put("selected_fix_ns",fix==null ? JSONObject.NULL : fix.elapsed)
+                    .put("last_published",published==null?JSONObject.NULL:positionJson(published))
+                    .put("inertial_handover_rejected",publication.handoverRejected())
                     .put("providers",sources).put("motion",motion.snapshot()).put("gnss",gnss.snapshot(now));
             logs.offer(state.toString());
         } catch (org.json.JSONException error) { logs.offer(null); }
@@ -422,7 +427,7 @@ public final class LocationService extends Service {
             gnssAltitude.update(loc.getProvider(), loc.isMock(), loc.getElapsedRealtimeNanos(), now,
                     loc.getLatitude(), loc.getLongitude(), loc.hasAltitude(), loc.getAltitude(),
                     loc.hasVerticalAccuracy(), loc.getVerticalAccuracyMeters());
-            publication.observeGpsMotion(f.elapsed,now,f.accuracy<=50?speed:Double.NaN,speedAccuracy,bearing,bearingAccuracy);
+            publication.observeGpsMotion(f.elapsed,now,speed,speedAccuracy,bearing,bearingAccuracy,f.accuracy);
             if (f.accuracy<=50) profile.observeGpsMotion(speed,speedAccuracy,f.elapsed,now);
             boolean hasHeight=loc.hasAltitude() && Double.isFinite(loc.getAltitude());
             double declination=Double.NaN;
@@ -444,6 +449,7 @@ public final class LocationService extends Service {
             if (inertialEnabled) {
                 motion.setReference(f.latitude,f.longitude,hasHeight?loc.getAltitude():0,f.timestamp,f.elapsed,hasHeight);
                 anchored=deadReckoning.anchor(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
+                if (!anchored) deadReckoning.observeReference(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
             }
         } else if (inertialEnabled) {
             deadReckoning.observeReference(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
@@ -522,6 +528,7 @@ public final class LocationService extends Service {
                 .put("last_correction",inertialEnabled?correctionJson(deadReckoning.lastDeviation()):JSONObject.NULL)
                 .put("reason",inertialEnabled?deadReckoning.reason(now):"disabled")
                 .put("active",output!=null && output.prediction!=null)
+                .put("handover_rejected",publication.handoverRejected())
                 .put("sensors",motion.snapshot());
         Object velocity=gnssMotion;
         if (gnssMotion==null || now-gnssMotion.optLong("elapsed_realtime_nanos")>10_000_000_000L) velocity=JSONObject.NULL;
@@ -531,7 +538,7 @@ public final class LocationService extends Service {
                     .put("aging_penalty_m_s",profile.agingRate(now)))
                 .put("inertial",inertial).put("gnss_altitude", altitudeJson).put("altitude",heightJson);
     }
-    private JSONObject positionJson(PositionPublication.Output out) throws Exception {
+    private JSONObject positionJson(PositionPublication.Output out) throws org.json.JSONException {
         Selector.Fix f=out.measured;
         DeadReckoning.Prediction p=out.prediction;
         JSONObject sample=new JSONObject().put("sequence",out.sequence)
@@ -546,7 +553,7 @@ public final class LocationService extends Service {
         if (p!=null) sample.put("accuracy_kind","model_estimate").put("anchor_source","gps")
                 .put("anchor_elapsed_realtime_nanos",p.anchorElapsed).put("prediction_age_ms",p.predictionAgeMillis)
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)
-                .put("speed_check",p.speedCheck)
+                .put("turn_assist_deg_s",p.turnRateDegreesPerSecond).put("speed_check",p.speedCheck)
                 .put("position_aid_source",p.positionAidSource==null?JSONObject.NULL:p.positionAidSource)
                 .put("position_aid_elapsed_ns",p.positionAidElapsed>0?p.positionAidElapsed:JSONObject.NULL)
                 .put("fused_velocity_update_ns",p.velocityAidElapsed>0?p.velocityAidElapsed:JSONObject.NULL)
@@ -554,10 +561,12 @@ public final class LocationService extends Service {
         return sample;
     }
     private JSONObject inertialPositionJson(DeadReckoning.Prediction p) throws org.json.JSONException {
+        long velocityTime=deadReckoning.lastGnssVelocityNanos();
         return new JSONObject().put("latitude",p.latitude).put("longitude",p.longitude)
+                .put("gnss_velocity_update_ns",velocityTime>0?velocityTime:JSONObject.NULL)
                 .put("accuracy_m",p.uncertaintyMeters).put("accuracy_kind","model_estimate")
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)
-                .put("speed_check",p.speedCheck)
+                .put("turn_assist_deg_s",p.turnRateDegreesPerSecond).put("speed_check",p.speedCheck)
                 .put("position_aid_source",p.positionAidSource==null?JSONObject.NULL:p.positionAidSource)
                 .put("position_aid_elapsed_ns",p.positionAidElapsed>0?p.positionAidElapsed:JSONObject.NULL)
                 .put("fused_velocity_update_ns",p.velocityAidElapsed>0?p.velocityAidElapsed:JSONObject.NULL)

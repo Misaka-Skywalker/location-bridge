@@ -2,6 +2,12 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 1.1.2-test (pre-release)
+
+- The Android helper limits drift at rest and sudden jumps at low speed. If an older INS track conflicts with recent GPS motion, position output can pause until a usable fix or new alignment arrives.
+- At higher speeds, the experimental INS can use sustained rotation to estimate a coordinated turn. Consistent GNSS velocity can also update the INS when position accuracy is too poor for realignment.
+- Test logs now show the last published position, rejected INS handovers, turn assistance and GNSS velocity updates. See the [experimental limits and diagnostics](docs/public/adaptive-core.md).
+
 ## 1.1.1
 
 - On the Pro keypad, **RETURN** replaces **MODE** and goes back to the last page viewed. **STD** still switches directly to Standard. The arrow keys keep their fixed page order.

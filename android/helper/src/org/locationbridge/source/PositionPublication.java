@@ -10,6 +10,8 @@ final class PositionPublication {
     private static final double REST_SMOOTHING_SECONDS = 5;
     private final GroundTrackFilter straightTrack = new GroundTrackFilter();
     private final VelocityTrackFilter velocityTrack = new VelocityTrackFilter();
+    private final LowSpeedTrack lowSpeed = new LowSpeedTrack();
+    private long conflictingAnchor;
     private long lastSpeedTime, stillSince;
     static final class Output {
         final Selector.Fix measured, position;
@@ -28,13 +30,22 @@ final class PositionPublication {
     private final Map<String,Output> highWater = new HashMap<>();
     private long sequence;
     private Output last;
+    synchronized Output lastOutput() { return last; }
+    synchronized boolean handoverRejected() { return conflictingAnchor!=0; }
     synchronized void clearGpsMotion() {
         stillSince=0; lastSpeedTime=0;
+        lowSpeed.reset();
         straightTrack.reset(); velocityTrack.reset();
     }
     synchronized void observeGpsMotion(long elapsed, long now, double speed, double speedAccuracy,
                                        double course, double courseAccuracy) {
+        observeGpsMotion(elapsed,now,speed,speedAccuracy,course,courseAccuracy,50);
+    }
+    synchronized void observeGpsMotion(long elapsed, long now, double speed, double speedAccuracy,
+                                       double course, double courseAccuracy, double accuracy) {
         if (elapsed <= lastSpeedTime || elapsed <= 0 || elapsed > now) return;
+        lowSpeed.observe(elapsed,now,speed,speedAccuracy,course,courseAccuracy,accuracy);
+        if (!(accuracy<=50)) speed=Double.NaN;
         straightTrack.observeVelocity(elapsed,speed,speedAccuracy,course,courseAccuracy,now);
         velocityTrack.observe(elapsed,now,speed,speedAccuracy,course,courseAccuracy);
         boolean quiet = now-elapsed <= MOTION_FRESH && speed >= 0 && speed <= 0.2
@@ -44,6 +55,11 @@ final class PositionPublication {
         lastSpeedTime=elapsed;
     }
     private Output measuredOutput(Selector.Fix fix, long now) {
+        Selector.Fix bounded=lowSpeed.apply(last,fix,now);
+        if (bounded!=null) {
+            String filter=last.prediction!=null?"ins_recovery":lowSpeed.resting()?"stationary":"velocity_track";
+            return new Output(fix,bounded,null,++sequence,bounded==fix?null:filter);
+        }
         double lat=fix.latitude, lon=fix.longitude;
         // Use an independent velocity measurement to distinguish rest from slow travel.
         if (stillSince>0 && lastSpeedTime-stillSince>=2*SECOND && now-lastSpeedTime<=MOTION_FRESH
@@ -76,7 +92,18 @@ final class PositionPublication {
         if (prediction!=null && (prediction.elapsed>now || prediction.anchorElapsed<=0
                 || now-prediction.elapsed>500_000_000L
                 || prediction.elapsed-prediction.anchorElapsed<=1_500_000_000L)) prediction=null;
-        if (measured!=null) prediction=null;
+        if (measured!=null) {
+            prediction=null;
+            conflictingAnchor=0;
+        } else if (prediction!=null) {
+            // Never jump back to a divergent pre-taxi trajectory after weak fixes expire.
+            // Repeated polls cannot bypass the veto. A new anchor can take over.
+            Output gps=highWater.get("gps");
+            if (gps!=null && (last==null || last==gps) && lowSpeed.conflicts(gps.position,prediction))
+                conflictingAnchor=prediction.anchorElapsed;
+            if (conflictingAnchor==prediction.anchorElapsed) prediction=null;
+            else conflictingAnchor=0;
+        }
         if (measured==null || last!=null && !measured.source.equals(last.source)) {
             straightTrack.reset(); velocityTrack.reset();
         }

@@ -58,6 +58,7 @@ final class McduPages {
         switch(str(sample,"position_filter","")) {
             case "stationary":return Language.tr("● 静止滤波中");
             case "cross_track":return Language.tr("● 横向滤波中");
+            case "ins_recovery":
             case "velocity_track":return Language.tr("● 航迹平滑中");
             default:return Language.tr("● 手机定位正常");
         }
