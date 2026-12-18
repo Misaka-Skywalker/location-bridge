@@ -14,7 +14,9 @@ The helper supports Android API 31 or newer. Install a JDK 17 or newer, Android 
 python3 android/helper/build.py --sdk /path/to/android-sdk --build-tools 36.0.0
 ```
 
-Alternatively set `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Use `JAVA_HOME` to select the JDK. The 1.1.2-test build produces `android/apks/location-bridge-source-1.1.2-test.apk`. Keep the local signing key secure for future upgrades. Android requires the same signing key when updating an installed APK in place. For unsigned CI builds, pass `--unsigned`. The source archive excludes SDKs, keys, APKs and generated runtime bundles. [Prebuilt APK and installation](../../README.md#install-and-connect)
+Alternatively set `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Use `JAVA_HOME` to select the JDK. The 1.1.2-test.5 build produces `android/apks/location-bridge-source-1.1.2-test.5.apk`. Keep the local signing key secure for future upgrades. Android requires the same signing key when updating an installed APK in place. For unsigned CI builds, pass `--unsigned`. The source archive excludes SDKs, keys, APKs and generated runtime bundles. [Prebuilt APK and installation](../../README.md#install-and-connect)
+
+When upgrading to 1.1.2-test.5, disconnect the bridge before updating the APK. In the official setup wizard, update the Termux components in the final step before reconnecting. The updated bridge recognizes the `manual_ins_priority` flag so it can forward a propagated estimate between successive GNSS alignments. The helper sends `stop --expected-run` with the session ID captured when the target was selected. Termux checks that ID before sending a stop request. If the session changed, select the target again.
 
 ## Prepare a runtime for local staging
 
@@ -76,13 +78,13 @@ See the [record of earlier USB validation](../../CHANGELOG.md#earlier-usb-valida
 
 ## Data flow
 
-The Android helper supplies timestamped, authenticated position snapshots to Termux. Fusion mode prefers a measured Android position, then an eligible BLE observation with a valid fix time, then a fresh GNSS-initialized inertial estimate. Manual BLE deselection and the static TXT gate apply to the transmitted source. BLE accuracy stays unknown when it cannot be matched to the fix.
+The Android helper supplies timestamped, authenticated position snapshots to Termux. Fusion mode checks GNSS, INS, Android fused and network locations in that order by default. Users can prefer one source and exclude several. Termux considers eligible BLE observations with a valid fix time only when the running helper has no usable output. Manual BLE deselection and the static TXT gate apply to the transmitted source. BLE accuracy stays unknown when it cannot be matched to the fix.
 
 The Termux worker sends latitude and longitude to the selected iPad or iPhone over USB or Wi-Fi. An external device supplying a BLE location is an input to this pipeline. An iPhone configured as a location simulation target receives output through the Apple developer service.
 
 The inertial estimate has no fixed duration or model-uncertainty cutoff. It needs a valid GNSS anchor and continuous usable motion data. Its uncertainty grows during propagation and is a model estimate with an uncalibrated confidence level. [INS validity and diagnostics](adaptive-core.md)
 
-A Bluetooth observation can resume after a brief switch to a phone measurement only while the helper continuously reports the same eligible fix. The bridge retains its original sample time. A changed receiver, sample or helper session, deselection, disconnection, expiry or failed authentication breaks continuity. A GPS fix delayed by more than 1.5 seconds can still qualify for measured position selection while leaving the magnetic reference and a valid INS solution intact.
+A Bluetooth observation can resume after a brief switch to a phone measurement or INS only while the helper continuously reports the same eligible fix. The bridge retains its original sample time. A changed receiver, sample or helper session, deselection, disconnection, expiry or failed authentication breaks continuity. A GPS fix delayed by more than 1.5 seconds can still qualify for measured position selection while leaving the magnetic reference and a valid INS solution intact.
 
 After activation, a bridge-started helper requires authenticated `snapshot` requests. After 15 seconds without polling it closes the listener and stops bridge-only collection. Manually started positioning and independent test logs can continue. Termux removes the shared temporary `fix.json` when all targets exit and checks for leftovers on the next start. Pending cleanup records, final session status and saved test logs are retained.
 

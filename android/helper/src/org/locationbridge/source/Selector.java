@@ -26,17 +26,4 @@ final class Selector {
             && Double.isFinite(f.longitude) && Math.abs(f.longitude) <= 180
             && Double.isFinite(f.accuracy) && f.accuracy >= 0;
     }
-    static Fix fresh(Fix f, long now, long maxAge) {
-        return valid(f, now) && now - f.elapsed <= maxAge ? f : null;
-    }
-    static Fix choose(Fix fused, Fix gps, Fix network, long now) {
-        fused = fresh(fused, now, 5 * SECOND);
-        if (fused != null) return fused;
-        gps = fresh(gps, now, 10 * SECOND);
-        network = fresh(network, now, 10 * SECOND);
-        if (gps == null) return network;
-        if (network == null) return gps;
-        if (gps.accuracy != network.accuracy) return gps.accuracy < network.accuracy ? gps : network;
-        return gps.elapsed >= network.elapsed ? gps : network;
-    }
 }

@@ -33,6 +33,7 @@ final class NativeMotionSensors implements SensorEventListener {
     private final Sensor standardRotation, geomagneticRotation, linearAcceleration, rawAcceleration, gravity, magnetometer, gyroscope, pressure;
     private Sensor rotation, acceleration;
     private boolean degradedRotation, gravityFallback, gravityRegistered, magneticRegistered, gyroRegistered, pressureRegistered;
+    private boolean levelingRawRegistered, gyroLevelActive;
     private float[] gravityValues, magneticValues;
     private long gravityTime, magneticTime, pressureTime, sessionStartNanos;
     private int gravityAccuracy, magneticAccuracy;
@@ -40,11 +41,12 @@ final class NativeMotionSensors implements SensorEventListener {
     private final Listener listener;
     private final Object lock = new Object();
     private boolean started, rotationRegistered, accelerationRegistered;
-    private long rotationTime, samples, rejected;
+    private long rotationTime, samples, rejected, gyroLevelSamples, gyroLevelLast;
     private int rotationAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE, accelerationAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE;
     private String state = "stopped", headingAccuracy = "unknown";
     private final MotionReference reference = new MotionReference();
     private final MotionOrientationHistory orientations = new MotionOrientationHistory();
+    private final GyroLeveledAcceleration gyroLevel = new GyroLeveledAcceleration();
     private final MotionAccelerationGate accelerationGate = new MotionAccelerationGate();
     private final SensorRetryState retry = new SensorRetryState();
     private long retryToken;
@@ -93,7 +95,7 @@ final class NativeMotionSensors implements SensorEventListener {
     }
     private void runMain(Runnable task) { if (Looper.myLooper() == Looper.getMainLooper()) task.run(); else main.post(task); }
     private void invalidate(String reason) {
-        synchronized(lock) { state=reason; rejected++; }
+        synchronized(lock) { state=reason; rejected++; gyroLevel.clear(); gyroLevelActive=false; gyroLevelLast=0; }
         listener.onInvalidated(reason);
     }
     private void startMain() {
@@ -103,7 +105,7 @@ final class NativeMotionSensors implements SensorEventListener {
             generation=lifecycle; token=retryToken;
             started=true;state="starting";sessionStartNanos=SystemClock.elapsedRealtimeNanos();
         }
-        boolean r=false, a=false, useGeomagnetic=false, useGravity=false, mag=false, grav=false, gyro=false, press=false;
+        boolean r=false, a=false, useGeomagnetic=false, useGravity=false, mag=false, grav=false, gyro=false, press=false, levelingRaw=false;
         Sensor selectedRotation=null, selectedAcceleration=null;
         if(manager!=null) {
             r=register(standardRotation);
@@ -124,6 +126,7 @@ final class NativeMotionSensors implements SensorEventListener {
             }
             if(r && a) {
                 gyro=register(gyroscope,20_000); // Optional alignment of attitude to the acceleration timestamp.
+                if(gyro && !useGeomagnetic && !useGravity) levelingRaw=register(rawAcceleration,20_000);
                 press=register(pressure);
             }
         }
@@ -137,6 +140,7 @@ final class NativeMotionSensors implements SensorEventListener {
                 if(!desiredRunning || lifecycle!=generation || !retry.valid(token)) return;
                 started=false;rotation=null;acceleration=null;rotationRegistered=false;accelerationRegistered=false;
                 gravityRegistered=false;magneticRegistered=false;gyroRegistered=false;pressureRegistered=false;
+                levelingRawRegistered=false;
                 degradedRotation=false;gravityFallback=false;sessionStartNanos=0;
                 delay=retry.fail(token);
             }
@@ -152,6 +156,7 @@ final class NativeMotionSensors implements SensorEventListener {
             rotation=selectedRotation;acceleration=selectedAcceleration;
             degradedRotation=useGeomagnetic;gravityFallback=useGravity;
             magneticRegistered=mag;gravityRegistered=grav;gyroRegistered=gyro;pressureRegistered=press;
+            levelingRawRegistered=levelingRaw;
             rotationRegistered=true;accelerationRegistered=true;state="waiting_reference";
             retry.success(token);
         }
@@ -161,6 +166,7 @@ final class NativeMotionSensors implements SensorEventListener {
         synchronized(lock) {
             started=false; rotationRegistered=false; accelerationRegistered=false; reference.clear();
             rotationTime=0; accelerationGate.clear(); orientations.clear();
+            gyroLevel.clear(); gyroLevelActive=false; gyroLevelLast=0; levelingRawRegistered=false;
             rotationAccuracy=SensorManager.SENSOR_STATUS_UNRELIABLE; accelerationAccuracy=SensorManager.SENSOR_STATUS_UNRELIABLE;
             headingAccuracy="unknown"; state="stopped";
             gravityValues=null; magneticValues=null; gravityTime=magneticTime=pressureTime=0;
@@ -186,7 +192,12 @@ final class NativeMotionSensors implements SensorEventListener {
         synchronized(lock) {
             active=started;
             if (sensor==gyroscope) {
-                if (accuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) orientations.clearGyroscope();
+                if (accuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) {
+                    orientations.clearGyroscope();gyroLevel.clear();gyroLevelActive=false;
+                }
+                return;
+            } else if (sensor==rawAcceleration && levelingRawRegistered) {
+                if (accuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) {gyroLevel.clear();gyroLevelActive=false;}
                 return;
             } else if (sensor==rotation) rotationAccuracy=accuracy;
             else if (sensor==acceleration) accelerationAccuracy=accuracy;
@@ -211,6 +222,7 @@ final class NativeMotionSensors implements SensorEventListener {
         if (logging!=null) {
             MotionLogEncoder.Sensor kind=null;
             if(event.sensor==acceleration) kind=gravityFallback ? MotionLogEncoder.Sensor.RAW_ACCELERATION : MotionLogEncoder.Sensor.LINEAR_ACCELERATION;
+            else if(event.sensor==rawAcceleration && levelingRawRegistered) kind=MotionLogEncoder.Sensor.RAW_ACCELERATION;
             else if(event.sensor==gravity && gravityRegistered) kind=MotionLogEncoder.Sensor.GRAVITY;
             else if(event.sensor==gyroscope && gyroRegistered) kind=MotionLogEncoder.Sensor.GYROSCOPE;
             else if(event.sensor==rotation) kind=degradedRotation ? MotionLogEncoder.Sensor.GEOMAGNETIC_ROTATION_VECTOR : MotionLogEncoder.Sensor.ROTATION_VECTOR;
@@ -225,6 +237,14 @@ final class NativeMotionSensors implements SensorEventListener {
                 if (t<=0 || t>now || event.accuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM)
                     orientations.clearGyroscope();
                 else orientations.addGyroscope(t,event.values,gyroscope.getMaximumRange());
+            }
+            return;
+        }
+        if(event.sensor==rawAcceleration && levelingRawRegistered) {
+            synchronized(lock) {
+                if (t<=0 || t>now || event.accuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) {
+                    gyroLevel.clear();gyroLevelActive=false;
+                } else gyroLevel.addRaw(t,event.values,rawAcceleration.getMaximumRange());
             }
             return;
         }
@@ -294,17 +314,36 @@ final class NativeMotionSensors implements SensorEventListener {
             }
             double[] horizontal=MotionTransform.horizontal(current,input,d);
             double magnitude=Math.hypot(Math.hypot(input[0],input[1]),input[2]);
-            synchronized(lock) { samples++; state="active"; }
-            listener.onSample(t,horizontal[0],horizontal[1],magnitude,angularSpeed,calibrationSupported?current:null,rates);
+            GyroLeveledAcceleration.Observation recovered;
+            synchronized(lock) {
+                // The standard rotation already passed the attitude quality gates.
+                // An unknown heading error still permits gravity leveling.
+                recovered=levelingRawRegistered
+                        ? gyroLevel.estimate(t,horizontal[0],horizontal[1],magnitude,d,orientations) : null;
+                gyroLevelActive=recovered!=null;
+                if (gyroLevelActive) { gyroLevelSamples++; gyroLevelLast=t; }
+                samples++; state="active";
+            }
+            if (recovered!=null) listener.onSample(t,recovered.east,recovered.north,recovered.magnitude,angularSpeed,null,rates);
+            else listener.onSample(t,horizontal[0],horizontal[1],magnitude,angularSpeed,calibrationSupported?current:null,rates);
         } catch (IllegalArgumentException ex) { invalidate("invalid_acceleration"); }
     }
-    double uncertaintyGrowthScale() { synchronized(lock) {return MotionSensorPolicy.uncertaintyGrowthScale(degradedRotation,gravityFallback,"known".equals(headingAccuracy));} }
+    double uncertaintyGrowthScale() {
+        synchronized(lock) {
+            double baseline=MotionSensorPolicy.uncertaintyGrowthScale(degradedRotation,gravityFallback,"known".equals(headingAccuracy));
+            // Keep the quality scale through the delayed GNSS replay window.
+            return gyroLevelLast>0 && SystemClock.elapsedRealtimeNanos()-gyroLevelLast<=2*SECOND
+                    ? Math.max(1.25,baseline) : baseline;
+        }
+    }
     JSONObject snapshot() {
         synchronized(lock) {
             try { return new JSONObject().put("state",state).put("started",started)
                     .put("rotation_available",standardRotation!=null || geomagneticRotation!=null).put("acceleration_available",linearAcceleration!=null || (rawAcceleration!=null && gravity!=null))
                     .put("gyro_available",gyroscope!=null).put("gyro_registered",gyroRegistered).put("magnetic_available",magnetometer!=null)
                     .put("gravity_available",gravity!=null).put("raw_acceleration_available",rawAcceleration!=null)
+                    .put("gyro_level_raw_registered",levelingRawRegistered).put("gyro_level_active",gyroLevelActive)
+                    .put("gyro_level_samples",gyroLevelSamples)
                     .put("standard_rotation_available",standardRotation!=null).put("geomagnetic_rotation_available",geomagneticRotation!=null)
                     .put("linear_acceleration_available",linearAcceleration!=null).put("pressure_available",pressure!=null)
                     .put("selected_backend",!rotationRegistered || !accelerationRegistered ? "unavailable" : (degradedRotation?"geomagnetic":"rotation_vector")+"+"+(gravityFallback?"gravity_subtraction":"linear_acceleration"))

@@ -7,12 +7,36 @@ import java.util.Map;
 final class PositionPublication {
     private static final long SECOND = 1_000_000_000L;
     private static final long MOTION_FRESH = 1_500_000_000L;
+    private static final long MEASURED_EXPIRY = 10*SECOND;
+    private static final long EARLY_HANDOVER_AGE = 2*SECOND;
+    private static final double EARLY_HANDOVER_MIN_SPEED = 45;
+    private static final double EARLY_HANDOVER_MAX_ACCURACY = 50;
     private static final double REST_SMOOTHING_SECONDS = 5;
     private final GroundTrackFilter straightTrack = new GroundTrackFilter();
     private final VelocityTrackFilter velocityTrack = new VelocityTrackFilter();
     private final LowSpeedTrack lowSpeed = new LowSpeedTrack();
     private long conflictingAnchor;
     private long lastSpeedTime, stillSince;
+    private double handoverSpeed, handoverCourse;
+    private long earlyAnchor;
+    private Selector.Fix supersededWeakGps;
+    private boolean restoringAfterRejection;
+    private SourcePreferences preferences=SourcePreferences.AUTO;
+
+    synchronized void setSourcePreferences(SourcePreferences next) {
+        preferences=next;
+        if (last!=null && next.rejected(last.source)) {
+            restoringAfterRejection=true;
+            last=null;
+        }
+        if (next.prefers("gps") || next.rejected("inertial") || next.rejected("gps")) {
+            earlyAnchor=0;
+            supersededWeakGps=null;
+        }
+        if (next.rejected("gps")) {
+            clearGpsMotion();
+        }
+    }
     static final class Output {
         final Selector.Fix measured, position;
         final DeadReckoning.Prediction prediction;
@@ -32,6 +56,12 @@ final class PositionPublication {
     private Output last;
     synchronized Output lastOutput() { return last; }
     synchronized boolean handoverRejected() { return conflictingAnchor!=0; }
+    synchronized boolean blocks(DeadReckoning.Prediction p) {
+        return p!=null && p.anchorElapsed==conflictingAnchor;
+    }
+    synchronized boolean earlyHandoverActive() {
+        return earlyAnchor!=0 && last!=null && last.prediction!=null && last.prediction.anchorElapsed==earlyAnchor;
+    }
     synchronized void clearGpsMotion() {
         stillSince=0; lastSpeedTime=0;
         lowSpeed.reset();
@@ -53,11 +83,13 @@ final class PositionPublication {
         if (!quiet) stillSince=0;
         else if (stillSince == 0 || elapsed-lastSpeedTime > MOTION_FRESH) stillSince=elapsed;
         lastSpeedTime=elapsed;
+        handoverSpeed=speedAccuracy>=0 && speedAccuracy<=5 ? speed : Double.NaN;
+        handoverCourse=course;
     }
     private Output measuredOutput(Selector.Fix fix, long now) {
         Selector.Fix bounded=lowSpeed.apply(last,fix,now);
         if (bounded!=null) {
-            String filter=last.prediction!=null?"ins_recovery":lowSpeed.resting()?"stationary":"velocity_track";
+            String filter=lowSpeed.recovering()?"ins_recovery":lowSpeed.resting()?"stationary":"velocity_track";
             return new Output(fix,bounded,null,++sequence,bounded==fix?null:filter);
         }
         double lat=fix.latitude, lon=fix.longitude;
@@ -86,23 +118,85 @@ final class PositionPublication {
         position=straightTrack.apply(previous,fix,now);
         return new Output(fix,position,null,++sequence,position==fix?null:"cross_track");
     }
+    private boolean canHandOverEarly(Selector.Fix gps,DeadReckoning.Prediction prediction,long now) {
+        if (gps==null || prediction==null || !"gps".equals(gps.source) || last==null || last.measured!=gps
+                || gps.elapsed!=lastSpeedTime || gps.elapsed!=prediction.anchorElapsed
+                || now-gps.elapsed<EARLY_HANDOVER_AGE || !(gps.accuracy>0 && gps.accuracy<=EARLY_HANDOVER_MAX_ACCURACY)
+                || !(handoverSpeed>=EARLY_HANDOVER_MIN_SPEED && handoverSpeed<=450)
+                || !(handoverCourse>=0 && handoverCourse<360)
+                || !(prediction.speedMetersPerSecond>=EARLY_HANDOVER_MIN_SPEED && prediction.speedMetersPerSecond<=450)
+                || !(Math.abs(prediction.latitude)<=85 && Math.abs(prediction.longitude)<=180)
+                || Math.abs(prediction.speedMetersPerSecond-handoverSpeed)>Math.max(8, .1*handoverSpeed)
+                || prediction.accelerationCoasting || prediction.accelerationCoastedMillis!=0) return false;
+        Output prior=highWater.get("inertial");
+        if (prior!=null && prediction.elapsed<=prior.elapsed) return false;
+
+        // Check initial uncertainty and residual against travel at the last measured GPS velocity.
+        double distance=handoverSpeed*((prediction.elapsed-gps.elapsed)/(double)SECOND);
+        if (!(prediction.uncertaintyMeters>0 && prediction.uncertaintyMeters<=Math.min(60,.35*distance))) return false;
+        double course=Math.toRadians(handoverCourse);
+        double[] projected=DeadReckoning.offset(gps.latitude,gps.longitude,distance*Math.sin(course),distance*Math.cos(course));
+        return Selector.distanceMeters(projected[0],projected[1],prediction.latitude,prediction.longitude)
+                <=Math.min(60,Math.max(15,.15*distance));
+    }
+    static boolean usable(DeadReckoning.Prediction p,long now) {
+        return p!=null && p.anchorElapsed>0 && p.elapsed>p.anchorElapsed && p.elapsed<=now
+                && now-p.elapsed<=500_000_000L && !"disagree".equals(p.speedCheck)
+                && Math.abs(p.latitude)<=85 && Math.abs(p.longitude)<=180
+                && p.speedMetersPerSecond>=0 && p.speedMetersPerSecond<=450
+                && p.bearingDegrees>=0 && p.bearingDegrees<360
+                && Double.isFinite(p.uncertaintyMeters) && p.uncertaintyMeters>=0;
+    }
+
+    private boolean preferPrediction(Selector.Fix fix,DeadReckoning.Prediction p) {
+        if (fix==null) return true;
+        if (preferences.prefers(fix.source)) return false;
+        if (preferences.prefers("inertial") || !"gps".equals(fix.source)) return true;
+        // A coarse fix alone should not displace a more precise, recently aligned solution.
+        return fix==supersededWeakGps || fix.accuracy>50 && p.uncertaintyMeters<fix.accuracy && !p.accelerationCoasting;
+    }
+
     synchronized Output select(Selector.Fix measured,DeadReckoning.Prediction prediction,long now) {
-        if (measured!=null && (!Selector.valid(measured,now)
-                || now-measured.elapsed>("fused".equals(measured.source)?5_000_000_000L:10_000_000_000L))) measured=null;
-        if (prediction!=null && (prediction.elapsed>now || prediction.anchorElapsed<=0
-                || now-prediction.elapsed>500_000_000L
-                || prediction.elapsed-prediction.anchorElapsed<=1_500_000_000L)) prediction=null;
-        if (measured!=null) {
+        return select(measured,prediction,now,null);
+    }
+    synchronized Output selectFrom(NativeLocationPolicy policy,DeadReckoning.Prediction estimate,long now) {
+        policy.recheckStandby(blocks(estimate)?null:estimate,now);
+        Output output=select(policy.selected(now),policy.superseded(estimate)?null:estimate,now,policy.standby(now));
+        policy.observeOutput(output,estimate);
+        return output;
+    }
+    private Output select(Selector.Fix measured,DeadReckoning.Prediction prediction,long now,
+                               Selector.Fix standby) {
+        boolean restore=restoringAfterRejection;
+        restoringAfterRejection=false;
+        if (measured!=null && (preferences.rejected(measured.source) || !Selector.valid(measured,now)
+                || now-measured.elapsed>("fused".equals(measured.source)?5*SECOND:MEASURED_EXPIRY))) measured=null;
+        if (preferences.rejected("inertial") || !usable(prediction,now)
+                || (!preferences.prefers("inertial") && prediction.elapsed-prediction.anchorElapsed<=MOTION_FRESH))
             prediction=null;
-            conflictingAnchor=0;
-        } else if (prediction!=null) {
-            // Never jump back to a divergent pre-taxi trajectory after weak fixes expire.
-            // Repeated polls cannot bypass the veto. A new anchor can take over.
+        if (earlyAnchor!=0 && (now-earlyAnchor>MEASURED_EXPIRY
+                || measured!=null && "gps".equals(measured.source) && measured.elapsed>earlyAnchor)) earlyAnchor=0;
+        if (!preferences.prefers("gps") && canHandOverEarly(measured,prediction,now)) earlyAnchor=measured.elapsed;
+        // Keep the superseded GPS point withdrawn during short prediction gaps and provider switches.
+        if (earlyAnchor!=0 && measured!=null && "gps".equals(measured.source) && measured.elapsed<=earlyAnchor)
+            measured=standby;
+
+        if (prediction!=null && preferPrediction(measured,prediction)) {
+            // An auxiliary fix cannot clear a previous veto on a divergent INS anchor.
             Output gps=highWater.get("gps");
-            if (gps!=null && (last==null || last==gps) && lowSpeed.conflicts(gps.position,prediction))
+            if (gps!=null && (last==null || last==gps) && lowSpeed.conflicts(gps,prediction))
                 conflictingAnchor=prediction.anchorElapsed;
             if (conflictingAnchor==prediction.anchorElapsed) prediction=null;
-            else conflictingAnchor=0;
+            else {
+                conflictingAnchor=0;
+                if (measured!=null && "gps".equals(measured.source) && measured.accuracy>50)
+                    supersededWeakGps=measured;
+                measured=null;
+            }
+        }
+        if (measured!=null) {
+            prediction=null;
+            if ("gps".equals(measured.source) && (last==null || measured!=last.measured)) conflictingAnchor=0;
         }
         if (measured==null || last!=null && !measured.source.equals(last.source)) {
             straightTrack.reset(); velocityTrack.reset();
@@ -115,9 +209,13 @@ final class PositionPublication {
         if (prior!=null && elapsed<=prior.elapsed) {
             // A still-selected candidate can return after another provider takes over.
             // Object identity ensures a different or withdrawn fix cannot replay it.
-            if (measured==null || last==null || source.equals(last.source)
-                    || prior==null || prior.measured!=measured || elapsed!=prior.elapsed) return null;
+            if (measured==null || (last==null ? !restore : source.equals(last.source))
+                    || prior.measured!=measured || elapsed!=prior.elapsed) return null;
             last=new Output(prior.measured,prior.position,null,++sequence,prior.positionFilter);
+            return last;
+        }
+        if (measured!=null && lowSpeed.awaitingRelocation(last,measured,now)) {
+            if (last!=null && now-last.elapsed>MEASURED_EXPIRY) last=null;
             return last;
         }
         last=measured!=null ? measuredOutput(measured,now) :

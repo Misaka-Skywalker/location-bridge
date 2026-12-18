@@ -53,15 +53,19 @@ final class DeadReckoning {
         final double east,north,magnitude;
         final boolean coasting;
         final CoordinatedTurn.Evidence turn;
-        Frame(long time,double east,double north,double magnitude,boolean coasting,CoordinatedTurn.Evidence turn) {
+        final GroundTurn.Evidence groundTurn;
+        final GnssTurnCheck.Evidence gpsTurn;
+        Frame(long time,double east,double north,double magnitude,boolean coasting,CoordinatedTurn.Evidence turn,
+              GroundTurn.Evidence groundTurn,GnssTurnCheck.Evidence gpsTurn) {
             this.time=time; this.east=east; this.north=north; this.magnitude=magnitude; this.coasting=coasting;
-            this.turn=turn;
+            this.turn=turn; this.groundTurn=groundTurn; this.gpsTurn=gpsTurn;
         }
     }
     private static final class Position {
-        final long time; final double lat,lon,eastVelocity,northVelocity;
-        Position(long time,double lat,double lon,double eastVelocity,double northVelocity) {
+        final long time; final double lat,lon,eastVelocity,northVelocity,uncertainty;
+        Position(long time,double lat,double lon,double eastVelocity,double northVelocity,double uncertainty) {
             this.time=time;this.lat=lat;this.lon=lon;this.eastVelocity=eastVelocity;this.northVelocity=northVelocity;
+            this.uncertainty=uncertainty;
         }
     }
     private static final class VelocityAid {
@@ -75,11 +79,16 @@ final class DeadReckoning {
     private final ArrayDeque<Position> positions=new ArrayDeque<>();
     private final InertialSpeedCheck speedCheck=new InertialSpeedCheck();
     private final GnssVelocityAid gnssVelocity=new GnssVelocityAid();
+    private final GnssRecovery recovery=new GnssRecovery();
+    private String anchorKind="none";
     private final InertialPositionAid positionAid=new InertialPositionAid();
     private final ArrayDeque<Selector.Fix> pendingPositions=new ArrayDeque<>();
     private final InertialBias bias=new InertialBias();
     private final CoordinatedTurn turns=new CoordinatedTurn();
-    private double turnRate,turnVelocityUncertainty,turnPositionUncertainty;
+    private final GroundTurn groundTurns=new GroundTurn();
+    private final GnssTurnCheck gpsTurns=new GnssTurnCheck();
+    private double turnRate,turnCandidateRate,turnVelocityUncertainty,turnPositionUncertainty;
+    private GnssTurnCheck.State gpsTurnState=GnssTurnCheck.State.UNAVAILABLE;
     private long velocityAidElapsed,gnssVelocityElapsed,velocityAppliedAt;
     private VelocityAid pendingAid;
     private long lastFrame, historyCutoff, lastDisturbance, coastedNanos;
@@ -101,23 +110,40 @@ final class DeadReckoning {
         boolean stationary=Double.isFinite(speed) && speed>=0 && Double.isFinite(speedAccuracy)
                 && speedAccuracy>=0 && speed+2*speedAccuracy<=1;
         if (gps==null || !"gps".equals(gps.source) || !Selector.valid(gps,now) || gps.elapsed<=lastAcceptedAnchor) return false;
-        if (gps.timestamp<=0 || gps.sequence<=0 || now-gps.elapsed>GNSS_FRESH || gps.accuracy>50 || Math.abs(gps.latitude)>85
+        boolean stopCandidate=!stationary && speed<=.25 && speedAccuracy<=1;
+        boolean needsConfirmation=gps.accuracy>50 || stopCandidate;
+        if (gps.timestamp<=0 || gps.sequence<=0 || now-gps.elapsed>GNSS_FRESH || gps.accuracy>300 || Math.abs(gps.latitude)>85
                 || !Double.isFinite(speed) || speed<0 || speed>MAX_SPEED
                 || !Double.isFinite(speedAccuracy) || speedAccuracy<0 || speedAccuracy>5
-                || !stationary && (speed<1 || !Double.isFinite(bearing) || bearing<0 || bearing>=360
+                || !stationary && !stopCandidate && (speed<1 || !Double.isFinite(bearing) || bearing<0 || bearing>=360
                 || !Double.isFinite(bearingAccuracy) || bearingAccuracy<0 || bearingAccuracy>15)) {
+            recovery.reset();
             bias.forgetStationarity();
+            gpsTurns.discard(gps.elapsed,now);
             return false;
         }
-        if (gps.elapsed<=historyCutoff) return false;
-        long cursor=gps.elapsed;
-        for (Frame frame:history) {
-            if (frame.time<=gps.elapsed) continue;
-            if (frame.time-cursor>MAX_GAP) return false;
-            cursor=frame.time;
+        if (!canReplayAnchor(gps.elapsed,now)) {
+            recovery.reset();
+            gpsTurns.discard(gps.elapsed,now);
+            return false;
         }
-        if (now-cursor>MAX_GAP) return false;
-        Deviation next=correction(gps);
+        Position prior=active?at(gps.elapsed):null;
+        Deviation next=correction(gps,prior);
+        if (needsConfirmation) {
+            bias.forgetStationarity();
+            gpsTurns.discard(gps.elapsed,now);
+            stationary=stationary || stopCandidate;
+            // A delayed weak fix must leave enough headroom for the buffered IMU interval.
+            double replaySeconds=Math.max(0,lastFrame-gps.elapsed)/(double)S;
+            if (prior==null || speed+MAX_ACCEL*replaySeconds>MAX_SPEED
+                    || Math.abs(gps.latitude)+MAX_SPEED*replaySeconds/110000>85) {
+                recovery.reset();
+                return false;
+            }
+            if (!recovery.confirm(gps,speed,speedAccuracy,bearing,bearingAccuracy,stationary,
+                    Math.hypot(prior.eastVelocity,prior.northVelocity),prior.uncertainty,next)) return false;
+        }
+        anchorKind=gps.accuracy>50?"coarse_recovery":stopCandidate?"confirmed_stop":"standard";
         origin=gps; lastAcceptedAnchor=gps.elapsed; lastSensor=gps.elapsed;
         latitude=gps.latitude;longitude=gps.longitude;
         double radians=stationary?0:Math.toRadians(bearing);
@@ -125,20 +151,37 @@ final class DeadReckoning {
         anchorSpeed=stationary?0:speed;anchorSpeedAccuracy=speedAccuracy+(stationary?speed:0);
         anchorBearingAccuracy=stationary?0:bearingAccuracy;anchorGrowthScale=currentGrowthScale;
         coasting=false;coastedNanos=0;coastingPositionUncertainty=0;
-        turnRate=turnVelocityUncertainty=turnPositionUncertainty=0;
+        clearTurnFrame();
+        turnVelocityUncertainty=turnPositionUncertainty=0;
         resetAids();
         active=true;status="gnss_fresh";
-        positions.clear();positions.addLast(new Position(lastSensor,latitude,longitude,velocityEast,velocityNorth));
+        positions.clear();positions.addLast(new Position(lastSensor,latitude,longitude,velocityEast,velocityNorth,uncertainty()));
         Frame previous=null;
         for (Frame frame:history) {
             if (frame.time>gps.elapsed && !integrate(frame,previous)) return false;
             previous=frame;
         }
-        bias.observeAnchor(gps,speed,speedAccuracy);
+        gpsTurns.observe(gps.elapsed,now,gps.accuracy,speed,speedAccuracy,bearing,bearingAccuracy);
+        if (!needsConfirmation) bias.observeAnchor(gps,speed,speedAccuracy);
         if(next!=null) deviation=next;
         return true;
     }
+    private boolean canReplayAnchor(long elapsed,long now) {
+        if (elapsed<=historyCutoff) return false;
+        long cursor=elapsed;
+        for (Frame frame:history) {
+            if (frame.time<=elapsed) continue;
+            if (frame.time-cursor>MAX_GAP) return false;
+            cursor=frame.time;
+        }
+        return now-cursor<=MAX_GAP;
+    }
+    private void clearTurnFrame() {
+        turnRate=turnCandidateRate=0;
+        gpsTurnState=GnssTurnCheck.State.UNAVAILABLE;
+    }
     private void resetAids() {
+        recovery.reset();
         speedCheck.reset();velocityAidElapsed=0;pendingAid=null;
         gnssVelocity.reset();gnssVelocityElapsed=velocityAppliedAt=0;
         positionAid.reset();
@@ -150,8 +193,10 @@ final class DeadReckoning {
         speedCheck.forget(source);
         if (pendingAid!=null && (pendingAid.gps?"gps":"fused").equals(source)) pendingAid=null;
         if ("gps".equals(source)) {
+            recovery.reset();
             bias.forgetStationarity();
             gnssVelocity.reset();
+            gpsTurns.reset();
         }
     }
     synchronized void observeReference(Selector.Fix fix,double speed,double speedAccuracy,double bearing,
@@ -196,7 +241,7 @@ final class DeadReckoning {
         // forward delta must start at the corrected velocity, never the old one.
         velocityAppliedAt=lastSensor;
         positions.removeLast();
-        positions.addLast(new Position(lastSensor,latitude,longitude,east,north));
+        positions.addLast(new Position(lastSensor,latitude,longitude,east,north,uncertainty()));
         if (aid.gps) gnssVelocityElapsed=aid.time;
         else velocityAidElapsed=aid.time;
         speedCheck.reset();
@@ -236,11 +281,16 @@ final class DeadReckoning {
                 lastDisturbance=elapsed;
         }
         bias.observeSample(elapsed,accelerationEast,accelerationNorth,accelerationMagnitude,angularSpeed,calibrationPose);
-        // A delayed GNSS anchor replays the acceleration that was available at sampling time.
+        // A delayed GNSS anchor replays the motion and course evidence available at sampling time.
         CoordinatedTurn.Evidence turn=turns.observe(elapsed,clockwiseRate,rateEast,rateNorth,
                 accelerationMagnitude,angularSpeed);
-        Frame frame=new Frame(elapsed,accelerationEast-bias.eastAt(elapsed),accelerationNorth-bias.northAt(elapsed),accelerationMagnitude,
-                lastDisturbance>0 && elapsed-lastDisturbance<DISTURBANCE_HOLD,turn);
+        double east=accelerationEast-bias.eastAt(elapsed),north=accelerationNorth-bias.northAt(elapsed);
+        boolean disturbance=lastDisturbance>0 && elapsed-lastDisturbance<DISTURBANCE_HOLD;
+        GroundTurn.Evidence groundTurn=null;
+        if (disturbance) groundTurns.reset();
+        else groundTurn=groundTurns.observe(elapsed,east,north,clockwiseRate,rateEast,rateNorth,
+                accelerationMagnitude,angularSpeed);
+        Frame frame=new Frame(elapsed,east,north,accelerationMagnitude,disturbance,turn,groundTurn,gpsTurns.evidenceAt(elapsed));
         lastFrame=elapsed;history.addLast(frame);
         while (history.size() > MAX_HISTORY_FRAMES || elapsed-history.peekFirst().time > HISTORY_WINDOW) {
             Frame removed = history.removeFirst();
@@ -291,18 +341,33 @@ final class DeadReckoning {
         }
         double ve=velocityEast+ae*dt,vn=velocityNorth+an*dt;
         double speed=Math.hypot(velocityEast,velocityNorth);
-        turnRate=frame.turn==null || frame.coasting ? 0 : frame.turn.rateAt(speed,turnRate);
+        double groundRate=frame.groundTurn==null?0:frame.groundTurn.rateAt(velocityEast,velocityNorth);
+        double airborneRate=0;
+        if (frame.turn!=null && !frame.coasting && speed>=45) {
+            double observedLateral=(velocityNorth*ae-velocityEast*an)/speed;
+            boolean gpsSupport=frame.gpsTurn!=null && frame.gpsTurn.supports(elapsed,frame.turn.rate,
+                    frame.turn.sustained());
+            airborneRate=frame.turn.rateAt(speed,observedLateral,turnRate,gpsSupport);
+        }
+        turnCandidateRate=groundRate!=0?groundRate:airborneRate;
+        gpsTurnState=frame.gpsTurn==null?GnssTurnCheck.State.UNAVAILABLE:frame.gpsTurn.check(elapsed,turnCandidateRate);
+        turnRate=gpsTurnState==GnssTurnCheck.State.SUPPRESSED?0:turnCandidateRate;
         turnPositionUncertainty+=turnVelocityUncertainty*dt;
         if (turnRate!=0) {
             // Replace only the missing lateral component. Adding it to the IMU
             // integral would count the observed part of the turn twice.
-            double along=(velocityEast*ae+velocityNorth*an)/speed;
+            double angle=turnRate*dt;
+            double midCos=Math.cos(angle/2),midSin=Math.sin(angle/2);
+            double midEast=velocityEast*midCos+velocityNorth*midSin;
+            double midNorth=velocityNorth*midCos-velocityEast*midSin;
+            double along=(midEast*ae+midNorth*an)/speed;
             double scale=1+along*dt/speed;
-            double angle=turnRate*dt, c=Math.cos(angle), s=Math.sin(angle);
+            double c=Math.cos(angle),s=Math.sin(angle);
+            double eastBeforeAid=ve,northBeforeAid=vn;
             ve=(velocityEast*c+velocityNorth*s)*scale;
             vn=(velocityNorth*c-velocityEast*s)*scale;
-            // Device rotation can differ from ground-track rotation. Budget the full change.
-            double dv=speed*Math.abs(angle);
+            // Device rotation can differ from ground-track rotation. Budget the added correction.
+            double dv=Math.hypot(ve-eastBeforeAid,vn-northBeforeAid);
             turnVelocityUncertainty+=dv;
             turnPositionUncertainty+=.5*dv*dt;
         }
@@ -317,7 +382,7 @@ final class DeadReckoning {
             coastedNanos+=interval;
         }
         coasting=frame.coasting;
-        positions.addLast(new Position(elapsed,latitude,longitude,velocityEast,velocityNorth));
+        positions.addLast(new Position(elapsed,latitude,longitude,velocityEast,velocityNorth,uncertainty()));
         while(positions.size()>MAX_HISTORY_FRAMES || elapsed-positions.peekFirst().time>HISTORY_WINDOW) positions.removeFirst();
         return true;
     }
@@ -376,20 +441,20 @@ final class DeadReckoning {
                 double ratio=(time-previous.time)/(double)(p.time-previous.time);
                 return new Position(time,previous.lat+(p.lat-previous.lat)*ratio,wrap(previous.lon+wrap(p.lon-previous.lon)*ratio),
                         previous.eastVelocity+(p.eastVelocity-previous.eastVelocity)*ratio,
-                        previous.northVelocity+(p.northVelocity-previous.northVelocity)*ratio);
+                        previous.northVelocity+(p.northVelocity-previous.northVelocity)*ratio,
+                        previous.uncertainty+(p.uncertainty-previous.uncertainty)*ratio);
             }
             previous=p;
         }
         if(previous!=null && time>previous.time && time-previous.time<=MAX_GAP) {
             double dt=(time-previous.time)/(double)S;
             double[] p=offset(previous.lat,previous.lon,velocityEast*dt,velocityNorth*dt);
-            return new Position(time,p[0],p[1],velocityEast,velocityNorth);
+            return new Position(time,p[0],p[1],velocityEast,velocityNorth,previous.uncertainty);
         }
         return null;
     }
-    private Deviation correction(Selector.Fix gps) {
-        if(!active || origin==null || gps.elapsed<=origin.elapsed) return null;
-        Position p=at(gps.elapsed);if(p==null) return null;
+    private Deviation correction(Selector.Fix gps,Position p) {
+        if(p==null || origin==null || gps.elapsed<=origin.elapsed) return null;
         double[] adjusted=positionAid.corrected(gps.elapsed,p.lat,p.lon);
         double a=Math.toRadians(gps.latitude),b=Math.toRadians(adjusted[0]),dl=Math.toRadians(wrap(adjusted[1]-gps.longitude));
         double h=Math.pow(Math.sin((b-a)/2),2)+Math.cos(a)*Math.cos(b)*Math.pow(Math.sin(dl/2),2);
@@ -400,12 +465,19 @@ final class DeadReckoning {
     }
     synchronized Deviation lastDeviation() {return deviation;}
     synchronized long lastAnchorNanos() {return lastAcceptedAnchor;}
+    synchronized String lastAnchorKind() {return anchorKind;}
     synchronized long lastGnssVelocityNanos() {return gnssVelocityElapsed;}
+    synchronized String turnCheckState() {return gpsTurnState.label;}
+    synchronized boolean turnSuppressed() {return gpsTurnState==GnssTurnCheck.State.SUPPRESSED;}
+    synchronized double turnCandidateDegreesPerSecond() {return Math.toDegrees(turnCandidateRate);}
     synchronized void invalidate(String reason) {
         active=false;lastDisturbance=0;historyCutoff=Math.max(historyCutoff,lastFrame);history.clear();positions.clear();
         resetAids();
         bias.clear();
         turns.reset();
+        groundTurns.reset();
+        gpsTurns.reset();
+        clearTurnFrame();
         status=reason==null || reason.isEmpty()?"invalidated":reason;
     }
     synchronized void invalidate(String reason,long elapsedNanos) {

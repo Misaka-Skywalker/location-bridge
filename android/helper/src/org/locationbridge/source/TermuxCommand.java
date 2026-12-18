@@ -12,6 +12,7 @@ enum TermuxCommand {
     static final String SCRIPT = "/data/data/com.termux/files/home/location-bridge/bridge-launch.sh";
     String operation() { return name().toLowerCase(java.util.Locale.ROOT); }
     boolean isTest() { return this == TEST_AUTO || this == TEST_USB || this == TEST_WIFI; }
+    boolean runsInBackground() { return this == STOP || isTest(); }
     String transport() {
         switch (this) {
             case AUTO: case TEST_AUTO: return "auto";

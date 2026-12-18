@@ -60,9 +60,9 @@ def validate_fix(data, run_id, mode, now):
         sample = data.get('elapsed_realtime_nanos')
         predicted = data.get('prediction_age_ms')
         if (data.get('accuracy_kind') != 'model_estimate' or data.get('anchor_source') != 'gps'
-                or type(anchor) is not int or type(sample) is not int or anchor <= 0 or sample < anchor
+                or type(anchor) is not int or type(sample) is not int or anchor <= 0 or sample <= anchor
                 or type(predicted) not in (int, float) or not math.isfinite(predicted)
-                or not predicted > 1500
+                or not predicted > (0 if data.get('manual_ins_priority') is True else 1500)
                 or not math.isclose(predicted, (sample-anchor)/1e6, rel_tol=0, abs_tol=1e-6)):
             return None
         if (sample / 1e9 > received or now - sample / 1e9 > .5

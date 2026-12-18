@@ -280,6 +280,8 @@ final class McduPages {
     private static String provider(JSONObject providers, String key) {
         JSONObject p = obj(providers, key);
         if (p == null) return "---";
+        if ("manual_rejection".equals(p.optString("sample_state"))) return DashboardText.get("已拒选");
+        if ("track_conflict".equals(p.optString("sample_state"))) return DashboardText.get("航迹冲突");
         if (!p.optBoolean("available")) return Language.tr("不可用");
         if (!p.optBoolean("enabled")) return Language.tr("已关闭");
         return p.optBoolean("registered") ? Language.tr("已订阅定位") : Language.tr("尚未启动");

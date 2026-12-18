@@ -28,7 +28,7 @@ public final class NativeLocationPolicyTest {
     }
 
     private static void delayedMovingReplay(double speed, double reportedSpeed, double fusedError,
-                                            boolean fusedFirst, String expected) {
+                                            boolean fusedFirst) {
         NativeLocationPolicy policy = new NativeLocationPolicy();
         policy.setAgingRate(reportedSpeed+2);
         long start = 100*S;
@@ -40,11 +40,10 @@ public final class NativeLocationPolicyTest {
             if (reverseOrder) check(policy.offer(fused,now),"earlier fused callback accepted");
             check(policy.offer(gps,now),"delayed GPS accepted");
             if (!reverseOrder) check(policy.offer(fused,now),"later fused callback accepted");
-            if (tick<2) check(policy.selected(now)==gps,"hold GPS through startup and first challenge");
-            else check(policy.selected(now)==("fused".equals(expected)?fused:gps),
+            check(policy.selected(now)==gps,
                     "delayed moving selection at "+speed+" m/s with "+fusedError+" m fused error");
         }
-        check(policy.switchCount()==("fused".equals(expected)?1:0),"delayed moving selection is stable");
+        check(policy.switchCount()==0,"delayed moving selection is stable");
     }
 
     private static void delayedMovingOutage() {
@@ -59,8 +58,7 @@ public final class NativeLocationPolicyTest {
                 Selector.Fix fused = movingFix("fused",now,tick*250,35,35);
                 check(policy.offer(fused,now),"fused startup and recovery accepted");
             }
-            String expected = tick<2 || (tick>=6 && tick<11) ? "gps" : "fused";
-            check(source(policy,now).equals(expected),"continuous selection through outage at tick "+tick);
+            check(source(policy,now).equals("gps"),"continuous selection through outage at tick "+tick);
         }
     }
 
@@ -105,25 +103,24 @@ public final class NativeLocationPolicyTest {
             long t=start+i*S;
             check(policy.offer(movingFix("gps",t,i*100,5,5),t+800_000_000L),"late GPS");
         }
-        // A full callback interval has already been missed. A poor projection
-        // must not cancel the age cost of the two-second-old GPS position.
+        // Two seconds may trigger a coherent INS handover, never a switch to fused by age alone.
         for (int i=2;i<=3;i++) {
             long t=start+i*S;
             check(policy.offer(movingFix("fused",t,i*100,110,35),t),"fused update");
         }
-        check(source(policy,start+3*S).equals("fused"),"age takes priority after a missed GPS update");
+        check(source(policy,start+3*S).equals("gps"),"a missed update alone cannot switch the primary to fused");
     }
 
     public static void main(String[] args) {
         cadenceReplay(20);
         cadenceReplay(252);
-        delayedMovingReplay(250,250,35,false,"fused");
-        delayedMovingReplay(250,250,35,true,"fused");
-        delayedMovingReplay(100,100,35,false,"fused");
-        delayedMovingReplay(100,100,110,false,"gps");
-        delayedMovingReplay(100,100,110,true,"gps");
-        delayedMovingReplay(0,0,35,false,"gps");
-        delayedMovingReplay(0,250,35,false,"gps");
+        delayedMovingReplay(250,250,35,false);
+        delayedMovingReplay(250,250,35,true);
+        delayedMovingReplay(100,100,35,false);
+        delayedMovingReplay(100,100,110,false);
+        delayedMovingReplay(100,100,110,true);
+        delayedMovingReplay(0,0,35,false);
+        delayedMovingReplay(0,250,35,false);
         delayedMovingOutage();
         uncertainTrackReplay(S/4,20,35,110);
         uncertainTrackReplay(S,5,90,140);
@@ -139,8 +136,8 @@ public final class NativeLocationPolicyTest {
         check(p.offer(fix("fused",30,104,2,t+3*S),t+3*S),"challenger update one");
         for(int i=0;i<10;i++) check(source(p,t+3*S).equals("gps"),"poll must not count");
         check(p.offer(fix("fused",30,104,2,t+4*S),t+4*S),"challenger update two");
-        check(source(p,t+4*S).equals("fused"),"sustained challenger switches");
-        check(p.switchCount()==1,"one switch");
+        check(source(p,t+4*S).equals("gps"),"even sustained high reported accuracy cannot preempt GPS");
+        check(p.switchCount()==0,"no fallback switch");
         check(p.offer(fix("gps",30,104,10,t+5*S),t+5*S),"new GPS fallback available");
         check(source(p,t+10*S).equals("gps"),"expired fused immediately falls back to newer eligible GPS");
 
@@ -151,7 +148,7 @@ public final class NativeLocationPolicyTest {
         check(q.offer(fix("network",0,0,300,t+2*S),t+2*S),"network fallback");
         check(source(q,t+2*S).equals("network"),"fallback selected");
         check(q.offer(fix("fused",0,0,5,t+S),t+3*S),"older but per-source new candidate may be assessed");
-        check(q.selected(t+3*S).elapsed>=t+2*S,"older candidate never emitted");
+        check(q.selected(t+3*S).elapsed==t+S,"higher priority fallback keeps original sample time");
         check(q.offer(fix("gps",0,.0027,15,t+3*S),t+3*S),"airliner speed plausible");
         check(!q.offer(fix("gps",0,1,15,t+4*S),t+4*S),"100km jump rejected");
         check(q.rejectedCount()>=2,"rejections counted");
@@ -171,20 +168,20 @@ public final class NativeLocationPolicyTest {
         check(interleaved.offer(fix("network",0,0,300,t),t),"incumbent network");
         check(interleaved.offer(fix("gps",0,0,150,t+S),t+S),"GPS challenger first");
         check(interleaved.offer(fix("fused",0,0,90,t+S+S/2),t+S+S/2),"fused challenger interleaves");
-        check(source(interleaved,t+S+S/2).equals("network"),"no challenger confirmed");
+        check(source(interleaved,t+S+S/2).equals("gps"),"GNSS takes priority on first valid fix");
         check(interleaved.offer(fix("gps",0,0,140,t+2*S),t+2*S),"GPS challenger second");
-        check(source(interleaved,t+2*S).equals("gps"),"different challenger cannot reset GPS confirmation");
+        check(source(interleaved,t+2*S).equals("gps"),"an interleaved fallback cannot displace GPS");
         NativeLocationPolicy tier = new NativeLocationPolicy();
         check(tier.offer(fix("network",0,0,1,t),t),"precise reported network initial");
         check(tier.offer(fix("gps",0,0,20,t+S),t+S),"first healthy GPS challenge");
-        for (int i=0;i<10;i++) check(source(tier,t+S).equals("network"),"network remains during confirmation");
+        for (int i=0;i<10;i++) check(source(tier,t+S).equals("gps"),"GNSS immediately replaces network");
         check(tier.offer(fix("gps",0,0,20,t+2*S),t+2*S),"second healthy GPS challenge");
         check(source(tier,t+2*S).equals("gps"),"healthy primary outranks network regardless of score");
         NativeLocationPolicy fusedTier = new NativeLocationPolicy();
         check(fusedTier.offer(fix("network",0,0,1,t),t),"network initial for fused");
         check(fusedTier.offer(fix("fused",0,0,20,t+S),t+S),"first fused primary");
         check(fusedTier.offer(fix("fused",0,0,20,t+S+S/2),t+S+S/2),"early second fused");
-        check(source(fusedTier,t+S+S/2).equals("network"),"two samples under one second cannot switch");
+        check(source(fusedTier,t+S+S/2).equals("fused"),"fused immediately replaces network");
         check(fusedTier.offer(fix("fused",0,0,20,t+2*S),t+2*S),"fused span reaches one second");
         check(source(fusedTier,t+2*S).equals("fused"),"healthy fused outranks network");
         NativeLocationPolicy latest = new NativeLocationPolicy();
@@ -231,7 +228,7 @@ public final class NativeLocationPolicyTest {
         check(delayedGps.offer(fix("fused",30,104,90,t),t),"lagged case fused starts");
         check(delayedGps.offer(fix("gps",30,104,5,t-S/10),t),"slightly older GPS passes quality check");
         check(delayedGps.offer(fix("fused",30,104.003,90,t+S),t+S),"airliner incumbent updates while confirming");
-        check(delayedGps.selected(t+S).elapsed==t+S,"incumbent is published during confirmation");
+        check(delayedGps.selected(t+S).elapsed==t-S/10,"newer fused cannot take priority over available GNSS");
         check(delayedGps.offer(fix("gps",30,104.0027,5,t+S-S/10),t+S),"second lagging GPS confirm");
         check(source(delayedGps,t+S).equals("gps"),"consistently lagging accurate GPS can take over");
         check(delayedGps.selected(t+S).elapsed==t+S-S/10,"lagging GPS keeps its actual timestamp");
@@ -254,8 +251,8 @@ public final class NativeLocationPolicyTest {
         check(holdTimeout.offer(fix("fused",0,0,90,t),t),"hold timeout baseline");
         check(holdTimeout.offer(fix("gps",0,0,5,t-S/10),t),"start hold");
         check(holdTimeout.offer(fix("fused",0,.0027,90,t+S),t+S),"cache while waiting");
-        check(holdTimeout.selected(t+S).elapsed==t+S,"challenger does not hold incumbent");
-        check(holdTimeout.selected(t+2*S+1).elapsed==t+S,"latest incumbent remains available");
+        check(holdTimeout.selected(t+S).elapsed==t-S/10,"keep the GPS timestamp");
+        check(holdTimeout.selected(t+2*S+1).elapsed==t-S/10,"continuing polls do not refresh GPS");
         NativeLocationPolicy holdRemoved = new NativeLocationPolicy();
         check(holdRemoved.offer(fix("fused",0,0,90,t),t),"remove baseline");
         check(holdRemoved.offer(fix("gps",0,0,5,t-S/10),t),"challenger before disable");

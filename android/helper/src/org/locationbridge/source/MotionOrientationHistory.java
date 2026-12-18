@@ -79,7 +79,8 @@ final class MotionOrientationHistory {
         return null;
     }
 
-    private float[] propagate(float[] matrix,long baseTime,long time) {
+    float[] propagate(float[] matrix,long baseTime,long time) {
+        if (time<=baseTime || time-baseTime>MAX_GYRO_PROPAGATION) return null;
         AngularRate previous=null;
         float[] result=null;
         long cursor=baseTime;

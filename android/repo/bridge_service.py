@@ -447,15 +447,24 @@ async def publish_status(view, key):
         pass
 
 
-def status():
-    from bridge_status import make_status, brief
+def status(expected_stopped_run=None):
     with selection_lock(read_only=True):
         info = current()
         locked = running()
         alive = bool(info and locked and active_supervisor(info))
+        if expected_stopped_run is not None and (not info or info['run_id'] != expected_stopped_run or alive):
+            return 0
         pending = bridge_group.pending_targets(target_store())
         if not alive:
             pending.update(legacy_pending_targets(info))
+        if expected_stopped_run is not None:
+            # Keep the run pinned until its terminal report has been sent.
+            return report_status(info, locked, alive, pending)
+    return report_status(info, locked, alive, pending)
+
+
+def report_status(info, locked, alive, pending):
+    from bridge_status import make_status, brief
     busy = locked and not alive
     if busy:
         print('桥接环境正被占用，请稍后重试。', file=sys.stderr)
@@ -550,14 +559,16 @@ def stop(udids=None, expected_run=None):
         markers = [bridge_group.run_record(directory / 'final.status.json', run_id)
                    for directory in selected]
         if not alive or (all(markers) and not wait_for_run):
-            if any(marker.get('phase') != 'stopped' or marker.get('clear_pending') is not False
-                   for marker in markers):
+            cleared = all(marker.get('phase') == 'stopped' and marker.get('clear_pending') is False
+                          for marker in markers)
+            if cleared:
+                print('停止请求已完成。')
+            else:
                 print('无法确认模拟位置清除命令是否送达，请检查目标设备。', file=sys.stderr)
-                return 1
-            print('停止请求已完成。')
-            if wait_for_run and same_run:
-                status()
-            return 0
+            # The supervisor may have exited before Android received its final broadcast.
+            if same_run and not alive:
+                status(expected_stopped_run=run_id)
+            return 0 if cleared else 1
         time.sleep(.1)
     print('停止过程仍在清理中，请稍后查看状态。', file=sys.stderr)
     return 1
@@ -810,6 +821,7 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
             fix, token = client.parse_snapshot(raw, run_id, sequence + 1, now, now - started)
             session_id = raw.get('session_id')
             if active_session != session_id:
+                if active_session is not None: revoke('no_fresh_sample')
                 published.clear()
                 held_external = None
                 native_sequence = -1
@@ -835,7 +847,7 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
                 held_token, held_sample, held_fix = held_external
                 if external_fix is None or external_token != held_token or external['sample'] != held_sample:
                     held_external = None
-            if external_fix is not None and (fix is None or fix['source'] == 'inertial'):
+            if external_fix is not None and fix is None:
                 external_stamp = external_fix['elapsed_realtime_nanos']
                 if held_external:
                     resume_external = current_source != external_fix['source']

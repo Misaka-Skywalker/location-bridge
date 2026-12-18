@@ -2,6 +2,31 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 1.1.2-test.5 (unreleased)
+
+- Automatic selection favors GNSS, then usable INS. Android fused and network locations serve as fallbacks when both are unavailable. The helper excludes conflicting aids from publication and calibration and requires repeated GNSS observations to confirm large corrections to an active INS track.
+- **Settings → Location source** saves a preferred source and individual exclusions. The preferred source still has to pass freshness, quality and track checks. The Pro SYS page identifies excluded sources and track conflicts.
+- Reduces drift during brief speed outages at rest and adjusts smoothing at taxi speeds. Coordinated turn estimates use sustained rotation and recent GNSS track observations. [Conditions and limitations](docs/public/adaptive-core.md)
+- Disconnect before upgrading. After updating the APK, update the Termux components in the final setup wizard step for manual INS priority and the revised BLE fallback order.
+
+## 1.1.2-test.4 (unreleased)
+
+- Holds the published GPS position during a confirmed stop and smooths low-speed travel across brief gaps when GPS velocity supports it. Waiting for conflicting fixes to settle after reacquisition can briefly pause position updates.
+- Adds INS assistance for supported ground turns and short-term acceleration recovery from the raw accelerometer and gyroscope.
+- Allows an already aligned INS to recover from consistent weak GNSS fixes or a confirmed stop. Test logs identify the alignment method and show when raw acceleration assisted the estimate. [Conditions and diagnostics](docs/public/adaptive-core.md)
+- Disconnect checks that the bridge session is still the one selected. After updating the APK, update the Termux components in the final step of the setup wizard before reconnecting. The updated bridge supports `stop --expected-run`.
+
+## 1.1.2-test.3 (unreleased)
+
+- At high speed, the helper can switch to INS after two seconds without a GPS update when the last GPS fix also initialized a fresh, consistent prediction. New measurements still take priority.
+- Recent, accurate GPS tracks can suppress conflicting turn assistance. Once the track evidence expires, inertial turn detection continues independently.
+- [Test logs](docs/public/adaptive-core.md) now separate provider callbacks, rejected fixes, snapshot requests and bridge status. The low-speed filters remain unchanged.
+
+## 1.1.2-test.2 (unreleased)
+
+- Further dampens drift at rest under weak GPS reception. At low speeds, the helper uses recent GPS velocity and multiple fixes to smooth the return from INS.
+- Speeds up corrections when GPS quality improves sharply. A persistent conflict with an old INS estimate can still cause a position jump. See [conditions and limits](docs/public/adaptive-core.md).
+
 ## 1.1.2-test (pre-release)
 
 - The Android helper limits drift at rest and sudden jumps at low speed. If an older INS track conflicts with recent GPS motion, position output can pause until a usable fix or new alignment arrives.

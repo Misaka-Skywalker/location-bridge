@@ -36,20 +36,22 @@ abstract class DashboardPanel extends LinearLayout {
         boolean fresh=report!=null&&report.optBoolean("fresh");
         bridgeHeading.setTextColor(warningColor);
         String commandState=str(commandStatus,"state","none");
+        String commandError=str(commandStatus,"error","");
+        TargetPickerText.Key stopError=TermuxLaunchSlots.stopErrorText(commandError);
         long issued=commandStatus==null?0:commandStatus.optLong("issued_elapsed_ms");
         boolean history = report != null && !report.isNull("report_age_ms");
         long reportSent = history ? report.optLong("sent_elapsed_ms") : 0;
-        boolean commandNewer = TermuxLaunchState.showCommand(issued, reportSent, android.os.SystemClock.elapsedRealtime());
-        showingCommand=commandNewer && !commandState.equals("none");
+        showingCommand=!commandState.equals("none") && TermuxLaunchState.showCommand(issued,reportSent,
+                android.os.SystemClock.elapsedRealtime(),stopError==TargetPickerText.Key.UPDATE);
         if(showingCommand) {
-            if ("session_changed".equals(str(commandStatus,"error",""))) {
+            if (stopError!=null) {
                 bridgeHeading.setText(Language.tr("设备连接：命令执行失败"));
-                showMessage(bridgeDetails,TargetPickerText.get(Language.code(),TargetPickerText.Key.STALE_SESSION));
+                showMessage(bridgeDetails,TargetPickerText.get(Language.code(),stopError));
                 return;
             }
             boolean stopping="stop".equals(str(commandStatus,"operation","")) && commandState.equals("pending");
             bridgeHeading.setText(Language.tr(commandState.equals("failed")?"设备连接：命令执行失败":stopping?"设备连接：已发送断开请求":"设备连接：等待连接报告"));
-            showMessage(bridgeDetails,Language.tr("terminal_open_failed".equals(str(commandStatus,"error",""))?"请点击 Termux 通知打开终端，使命令继续执行":commandState.equals("failed")?"请检查 Termux 的外部应用调用设置和桥接脚本":commandState.equals("unconfirmed")?"尚未收到状态，请在 Termux 中检查启动结果":commandState.equals("completed")?"命令已结束，连接状态尚未确认":"正在调用 Termux，请处理可能出现的授权提示"));
+            showMessage(bridgeDetails,Language.tr("terminal_open_failed".equals(commandError)?"请点击 Termux 通知打开终端，使命令继续执行":commandState.equals("failed")?"请检查 Termux 的外部应用调用设置和桥接脚本":commandState.equals("unconfirmed")?"尚未收到状态，请在 Termux 中检查启动结果":commandState.equals("completed")?"命令已结束，连接状态尚未确认":"正在调用 Termux，请处理可能出现的授权提示"));
             return;
         }
         JSONObject test=report==null?null:report.optJSONObject("link_test");

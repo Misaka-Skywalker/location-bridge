@@ -27,6 +27,11 @@ public final class TargetCommandTest {
                 new String[]{"stop", "--udid", second})) throw new AssertionError("Stop target lost");
         if (!Arrays.equals(TermuxCommand.STOP.arguments(Collections.emptyList()),
                 new String[]{"stop"})) throw new AssertionError("Stop all changed");
+        for (TermuxCommand command : TermuxCommand.values()) {
+            boolean background = command == TermuxCommand.STOP || command.isTest();
+            if (command.runsInBackground() != background)
+                throw new AssertionError("Unexpected terminal requirement for " + command);
+        }
         rejects(TermuxCommand.USB, Arrays.asList(first, second));
         rejects(TermuxCommand.AUTO, Arrays.asList(first, first.toUpperCase(java.util.Locale.ROOT)));
         rejects(TermuxCommand.WIFI, Collections.singletonList("not-a-device"));

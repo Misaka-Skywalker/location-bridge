@@ -61,6 +61,23 @@ class ValidationTests(unittest.TestCase):
             bad=snapshot(); bad['sample']=dict(value['sample'],**change)
             with self.subTest(change=change), self.assertRaises(ValueError): fusion.validate_snapshot(bad)
 
+    def test_manual_ins_priority_requires_valid_propagation_and_is_forwarded(self):
+        value = snapshot()
+        sample = value['sample']
+        sample.update(source='inertial', elapsed_realtime_nanos=120_000_000_000,
+                      accuracy_kind='model_estimate', anchor_source='gps', manual_ins_priority=True)
+        for age in (1, 1500):
+            sample.update(anchor_elapsed_realtime_nanos=120_000_000_000-age*1_000_000, prediction_age_ms=age)
+            fix, _ = fusion.parse_snapshot(value, 'r', 1, 120.1, .1)
+            self.assertIs(fix['manual_ins_priority'], True)
+            for flag in (False, 1, 'true', None):
+                with self.subTest(age=age, flag=flag), self.assertRaises(ValueError):
+                    fusion.validate_snapshot(dict(value, sample=dict(sample, manual_ins_priority=flag)))
+        for age, anchor in ((0, 120_000_000_000), (1e-7, 120_000_000_000), (1000, 119_500_000_000), (float('nan'), 119_000_000_000)):
+            with self.subTest(age=age), self.assertRaises(ValueError):
+                fusion.validate_snapshot(dict(value, sample=dict(sample, prediction_age_ms=age, anchor_elapsed_realtime_nanos=anchor)))
+        self.assertEqual(fusion.parse_snapshot(value, 'r', 1, 120.6, .1), (None, None))
+
     def test_continuous_inertial_crosses_old_time_and_uncertainty_limits(self):
         value=snapshot(); value['elapsed_realtime_nanos']=3700_000_000_000
         value['sample'].update(source='inertial', elapsed_realtime_nanos=3700_000_000_000,

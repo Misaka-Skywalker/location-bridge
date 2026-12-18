@@ -1,0 +1,129 @@
+package org.locationbridge.source;
+
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Iterator;
+
+/** Optional acceleration from raw specific force and a short-lived, gyro-propagated vertical. */
+final class GyroLeveledAcceleration {
+    private static final double GRAVITY=9.80665;
+    private static final long MAX_RAW_AGE=40_000_000L, ALIGNMENT_TIME=500_000_000L, SUPPORT_TIME=150_000_000L;
+    private static final long MAX_LEVEL_AGE=20*Selector.SECOND;
+    private static final double MAX_SPIN=Math.toRadians(15);
+    private static final double MAX_TILT_DELTA=2*Math.sin(Math.toRadians(9));
+
+    static final class Observation {
+        final double east,north,magnitude;
+        Observation(double east,double north,double magnitude) {
+            this.east=east;this.north=north;this.magnitude=magnitude;
+        }
+    }
+
+    private static final class Sample {
+        final long time;
+        final float[] values;
+        final double norm;
+        Sample(long time,float[] values) {
+            this.time=time;this.values=Arrays.copyOf(values,3);
+            norm=norm(values[0],values[1],values[2]);
+        }
+    }
+
+    private final ArrayDeque<Sample> samples=new ArrayDeque<>();
+    private float[] gyroPose;
+    private Sample alignmentSample;
+    private long lastTime,quietSince,alignedAt,supportSince;
+    private double supportEast,supportNorth;
+
+    void addRaw(long time,float[] values,double maximumRange) {
+        Sample last=samples.peekLast();
+        if (time<=0 || last!=null && time<=last.time || values==null || values.length<3
+                || !Double.isFinite(maximumRange) || !(Math.abs(values[0])<maximumRange
+                && Math.abs(values[1])<maximumRange && Math.abs(values[2])<maximumRange)) {
+            clear();
+            return;
+        }
+        samples.addLast(new Sample(time,values));
+        if (samples.size()>8) samples.removeFirst();
+    }
+
+    Observation estimate(long time,double fusedEast,double fusedNorth,double fusedMagnitude,double declination,
+                         MotionOrientationHistory orientations) {
+        Sample raw=at(time);
+        if (raw==null) { resetLevel();return null; }
+        if (raw.time==lastTime) return null;
+        float[] fusedPose=orientations.at(raw.time);
+        double spin=orientations.angularSpeedAt(raw.time);
+        if (fusedPose==null || !(spin<=MAX_SPIN)) { resetLevel();return null; }
+        float[] propagated=gyroPose==null?null:orientations.propagate(gyroPose,lastTime,raw.time);
+        if (propagated==null || alignedAt>0 && raw.time-alignedAt>MAX_LEVEL_AGE) resetLevel();
+        gyroPose=alignedAt==0?fusedPose:propagated;
+        lastTime=raw.time;
+
+        // Re-align only when raw, vendor linear acceleration and the propagated
+        // level all agree on a quiet sample. A sustained force cannot refresh it.
+        double[] fusedRaw=MotionTransform.horizontal(fusedPose,raw.values,declination);
+        boolean quiet=fusedMagnitude<=.2 && Math.abs(raw.norm-GRAVITY)<=.5
+                && Math.hypot(fusedRaw[0],fusedRaw[1])<=.25;
+        double tilt=norm(gyroPose[6]-fusedPose[6],gyroPose[7]-fusedPose[7],gyroPose[8]-fusedPose[8]);
+        if (quiet && tilt<=.013 && spin<=Math.toRadians(8)) {
+            if (quietSince==0) quietSince=raw.time;
+            if (raw.time-quietSince>=ALIGNMENT_TIME) {
+                alignedAt=raw.time;alignmentSample=raw;gyroPose=fusedPose;
+            }
+        } else quietSince=0;
+
+        if (alignedAt==0 || tilt<.012 || tilt>MAX_TILT_DELTA || !changedForceDirection(raw)) {
+            supportSince=0;return null;
+        }
+        // Keep the fused heading. Rebuild the horizontal plane perpendicular
+        // to the gyro-propagated vertical, then project the measured force.
+        double ux=gyroPose[6],uy=gyroPose[7],uz=gyroPose[8];
+        double ex=fusedPose[4]*uz-fusedPose[5]*uy;
+        double ey=fusedPose[5]*ux-fusedPose[3]*uz;
+        double ez=fusedPose[3]*uy-fusedPose[4]*ux;
+        double eastNorm=norm(ex,ey,ez);
+        ex/=eastNorm;ey/=eastNorm;ez/=eastNorm;
+        double x=raw.values[0],y=raw.values[1],z=raw.values[2];
+        double east=ex*x+ey*y+ez*z;
+        double north=(uy*ez-uz*ey)*x+(uz*ex-ux*ez)*y+(ux*ey-uy*ex)*z;
+        double up=ux*x+uy*y+uz*z-GRAVITY;
+        double angle=Math.toRadians(declination), c=Math.cos(angle), s=Math.sin(angle);
+        double trueEast=east*c+north*s,trueNorth=-east*s+north*c;
+        double horizontal=Math.hypot(trueEast,trueNorth), fused=Math.hypot(fusedEast,fusedNorth);
+        if (!(Math.abs(up)<=1.5 && horizontal<=5 && horizontal>=fused+.1)
+                || fused>.35 && trueEast*fusedEast+trueNorth*fusedNorth<-.2*horizontal*fused) {
+            supportSince=0;return null;
+        }
+        if (supportSince==0 || supportEast*trueEast+supportNorth*trueNorth<.5*horizontal*Math.hypot(supportEast,supportNorth))
+            supportSince=raw.time;
+        supportEast=trueEast;supportNorth=trueNorth;
+        return raw.time-supportSince>=SUPPORT_TIME
+                ? new Observation(trueEast,trueNorth,Math.hypot(horizontal,up)) : null;
+    }
+
+    private boolean changedForceDirection(Sample raw) {
+        if (raw.norm<8 || raw.norm>12) return false;
+        float[] previous=alignmentSample.values, next=raw.values;
+        double scale=alignmentSample.norm/raw.norm;
+        // An unchanged accelerometer direction cannot corroborate a change
+        // inferred from accumulated gyroscope drift alone.
+        return norm(previous[0]-next[0]*scale,previous[1]-next[1]*scale,previous[2]-next[2]*scale)>=.15;
+    }
+
+    private Sample at(long time) {
+        for (Iterator<Sample> recent=samples.descendingIterator();recent.hasNext();) {
+            Sample sample=recent.next();
+            if (sample.time<=time) return time-sample.time<=MAX_RAW_AGE?sample:null;
+        }
+        return null;
+    }
+
+    private static double norm(double x,double y,double z) { return Math.hypot(Math.hypot(x,y),z); }
+
+    private void resetLevel() {
+        gyroPose=null;alignmentSample=null;lastTime=quietSince=alignedAt=supportSince=0;
+    }
+
+    void clear() { samples.clear();resetLevel(); }
+}

@@ -58,6 +58,22 @@ class FixValidationTests(unittest.TestCase):
         self.assertIsNotNone(worker.validate_fix(continuous,'run','fusion',3601.2))
         self.assertIsNone(worker.validate_fix(continuous,'run','fusion',3601.6))
 
+    def test_manual_ins_priority_keeps_metadata_and_age_checks(self):
+        fix = dict(self.fix, source='inertial', accuracy_kind='model_estimate', anchor_source='gps',
+                   elapsed_realtime_nanos=100_000_000_000, received_monotonic=100.1,
+                   age_at_receive_ms=100, manual_ins_priority=True)
+        for age in (1, 1500):
+            fix.update(anchor_elapsed_realtime_nanos=100_000_000_000-age*1_000_000, prediction_age_ms=age)
+            self.assertIsNotNone(worker.validate_fix(fix, 'run', 'fusion', 100.2))
+            for flag in (False, 1, 'true', None):
+                self.assertIsNone(worker.validate_fix(dict(fix, manual_ins_priority=flag), 'run', 'fusion', 100.2))
+        for change in ({'prediction_age_ms': 0, 'anchor_elapsed_realtime_nanos': 100_000_000_000},
+                       {'prediction_age_ms': 1e-7, 'anchor_elapsed_realtime_nanos': 100_000_000_000},
+                       {'prediction_age_ms': float('nan')}, {'anchor_source': 'fused'},
+                       {'prediction_age_ms': 1000}):
+            self.assertIsNone(worker.validate_fix(dict(fix, **change), 'run', 'fusion', 100.2))
+        self.assertIsNone(worker.validate_fix(fix, 'run', 'fusion', 100.6))
+
     def test_hybrid_source_restrictions(self):
         gps = dict(self.fix, source='gps')
         network = dict(self.fix, source='network')

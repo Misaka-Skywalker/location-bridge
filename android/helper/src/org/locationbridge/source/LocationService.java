@@ -24,12 +24,13 @@ public final class LocationService extends Service {
     private static final int MAX_LINE = 16384;
     private final String session = UUID.randomUUID().toString();
     private final String[] names = {"fused", "gps", "network"};
-    private final NativeLocationPolicy policy = new NativeLocationPolicy();
+    private final NativeLocationPolicy policy = new NativeLocationPolicy(this::discardAid);
     private final AdaptiveLocationProfile profile = new AdaptiveLocationProfile();
     private final NativeAltitude nativeAltitude = new NativeAltitude();
     private final GnssAltitude gnssAltitude = new GnssAltitude();
     private final DeadReckoning deadReckoning = new DeadReckoning();
     private final PositionPublication publication = new PositionPublication();
+    private SourcePreferences sourcePreferences=SourcePreferences.AUTO;
     private NativeMotionSensors motion;
     private NativeGnssMonitor gnss;
     private JSONObject gnssMotion;
@@ -58,6 +59,7 @@ public final class LocationService extends Service {
     private LocationManager manager;
     private long sequence;
     private FlightLogStore logs;
+    private FlightLogDiagnostics diagnostics;
     private final ExecutorService logControl = Executors.newSingleThreadExecutor();
     private PowerManager.WakeLock recordingLock;
     private volatile boolean recording, saving;
@@ -66,7 +68,7 @@ public final class LocationService extends Service {
         @Override public void run() {
             if (!recording || destroyed) return;
             if (!logs.isRecording()) { requestLogStop(); return; }
-            recordNavigation();
+            recordNavigation(BridgeStatusReceiver.snapshot(LocationService.this));
             health.postDelayed(this, 1000);
         }
     };
@@ -80,6 +82,7 @@ public final class LocationService extends Service {
         manager = (LocationManager) getSystemService(LOCATION_SERVICE);
         gnss = new NativeGnssMonitor(this);
         inertialEnabled = getSharedPreferences("native_inertial", MODE_PRIVATE).getBoolean("enabled", true);
+        setSourcePreferences(SourceSettings.load(this));
         motion = new NativeMotionSensors(this, new NativeMotionSensors.Listener() {
             @Override public void onSample(long elapsed, double east, double north, double magnitude, double angularSpeed,
                                            float[] calibrationPose, double[] turnRates) {
@@ -204,6 +207,7 @@ public final class LocationService extends Service {
     // Lifecycle and callbacks run on the main looper. Only opening and draining files can block.
     private void requestLogStart() {
         if (isLogging() || destroyed) return;
+        diagnostics = new FlightLogDiagnostics();
         recording = true;
         recordingLock.acquire();
         long utc = System.currentTimeMillis(), elapsed = SystemClock.elapsedRealtimeNanos();
@@ -249,7 +253,7 @@ public final class LocationService extends Service {
             });
         });
     }
-    private synchronized void recordNavigation() {
+    private synchronized void recordNavigation(JSONObject bridge) {
         long now = SystemClock.elapsedRealtimeNanos();
         try {
             long anchor = deadReckoning.lastAnchorNanos();
@@ -262,29 +266,41 @@ public final class LocationService extends Service {
                     .put("utc_ms",System.currentTimeMillis()).put("ins_enabled",inertialEnabled)
                     .put("ins_state",inertialEnabled ? deadReckoning.observeReason(now) : "disabled")
                     .put("last_anchor_ns",anchor>0 ? anchor : JSONObject.NULL)
+                    .put("last_anchor_kind",deadReckoning.lastAnchorKind())
                     .put("ins",ins==null ? JSONObject.NULL : inertialPositionJson(ins))
                     .put("last_correction",correctionJson(deadReckoning.lastDeviation()))
+                    .put("source_preferences",sourcePreferencesJson())
                     .put("selected_source",fix==null ? JSONObject.NULL : fix.source)
                     .put("selected_fix_ns",fix==null ? JSONObject.NULL : fix.elapsed)
                     .put("last_published",published==null?JSONObject.NULL:positionJson(published))
-                    .put("inertial_handover_rejected",publication.handoverRejected())
+                    .put("inertial_handover_rejected",publication.handoverRejected() || policy.superseded(ins))
+                    .put("early_ins_handover",publication.earlyHandoverActive())
+                    .put("turn_check",ins==null?"unavailable":deadReckoning.turnCheckState())
+                    .put("turn_suppressed",ins!=null && deadReckoning.turnSuppressed())
+                    .put("turn_candidate_deg_s",ins==null?0:deadReckoning.turnCandidateDegreesPerSecond())
+                    .put("diagnostics",new JSONObject(diagnostics.snapshot()))
+                    .put("bridge",new JSONObject(bridge,bridge.optBoolean("fresh")
+                            ? new String[]{"fresh","report_age_ms","sent_elapsed_ms","phase","worker_state",
+                                    "source","last_sequence","fix_age_ms","issue"}
+                            : new String[]{"fresh","report_age_ms"}))
                     .put("providers",sources).put("motion",motion.snapshot()).put("gnss",gnss.snapshot(now));
             logs.offer(state.toString());
         } catch (org.json.JSONException error) { logs.offer(null); }
     }
-    private void recordFix(Selector.Fix f, Location loc, boolean anchored) {
+    private void recordFix(Selector.Fix f, Location loc, boolean anchored, long received) {
         if (!recording || !logs.isRecording()) return;
         try {
             DeadReckoning.Deviation d = deadReckoning.lastDeviation();
             logs.offer(new JSONObject().put("type","fix").put("source",f.source)
-                    .put("elapsed_ns",f.elapsed).put("utc_ms",f.timestamp).put("latitude",f.latitude)
+                    .put("elapsed_ns",f.elapsed).put("received_ns",received).put("utc_ms",f.timestamp).put("latitude",f.latitude)
                     .put("longitude",f.longitude).put("accuracy_m",f.accuracy)
                     .put("altitude_m",loc.hasAltitude()?finiteOrNull(loc.getAltitude()):JSONObject.NULL)
                     .put("speed_m_s",loc.hasSpeed()?finiteOrNull(loc.getSpeed()):JSONObject.NULL)
                     .put("speed_accuracy_m_s",loc.hasSpeedAccuracy()?finiteOrNull(loc.getSpeedAccuracyMetersPerSecond()):JSONObject.NULL)
                     .put("bearing_deg",loc.hasBearing()?finiteOrNull(loc.getBearing()):JSONObject.NULL)
                     .put("bearing_accuracy_deg",loc.hasBearingAccuracy()?finiteOrNull(loc.getBearingAccuracyDegrees()):JSONObject.NULL)
-                    .put("anchor_applied",anchored).put("correction",anchored && d!=null && d.elapsed==f.elapsed ?
+                    .put("anchor_applied",anchored).put("anchor_kind",anchored?deadReckoning.lastAnchorKind():JSONObject.NULL)
+                    .put("correction",anchored && d!=null && d.elapsed==f.elapsed ?
                             correctionJson(d) : JSONObject.NULL).toString());
         } catch (org.json.JSONException error) { logs.offer(null); }
     }
@@ -303,6 +319,7 @@ public final class LocationService extends Service {
         startForeground(41, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
     }
     private String providerIssue(String name) {
+        if (sourcePreferences.rejected(name)) return "manual_rejection";
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             return "permission_missing";
         try {
@@ -385,13 +402,24 @@ public final class LocationService extends Service {
             retrySeconds.put(name,seconds);retryAfter.put(name,now+seconds*1_000_000_000L);
         }
     }
+    private void discardAid(String source) {
+        nativeAltitude.remove(source);
+        deadReckoning.forgetReference(source);
+        if ("gps".equals(source)) gnssAltitude.clear();
+    }
     private synchronized void receive(String name, Location loc, long epoch) {
         if (!running || providerEpochs.getOrDefault(name,0L)!=epoch || !listeners.containsKey(name)) return;
         long now = SystemClock.elapsedRealtimeNanos();
         policy.setAgingRate(profile.agingRate(now));
         String issue=providerIssue(name);
-        if (issue != null) { withdraw(name,issue,now); return; }
+        if (issue != null) {
+            if (recording) diagnostics.callback(name,now,loc.getElapsedRealtimeNanos(),
+                    loc.hasAccuracy()?loc.getAccuracy():Double.NaN,"provider_issue");
+            withdraw(name,issue,now);
+            return;
+        }
         if (!loc.hasAccuracy()) {
+            if (recording) diagnostics.callback(name,now,loc.getElapsedRealtimeNanos(),Double.NaN,"no_accuracy");
             policy.remove(name,now);nativeAltitude.remove(name);
             deadReckoning.forgetReference(name);
             if ("gps".equals(name)) {
@@ -402,8 +430,17 @@ public final class LocationService extends Service {
         }
         Selector.Fix f = new Selector.Fix(name, loc.getLatitude(), loc.getLongitude(), loc.getAccuracy(),
                 loc.getElapsedRealtimeNanos(), loc.isMock(), loc.getTime(), sequence + 1);
-        if (!policy.offer(f,now)) {
-            String reason=policy.sourceReason(name,now);
+        double speed=loc.hasSpeed()?loc.getSpeed():Double.NaN;
+        double speedAccuracy=loc.hasSpeedAccuracy()?loc.getSpeedAccuracyMetersPerSecond():Double.NaN;
+        double bearing=loc.hasBearing()?loc.getBearing():Double.NaN;
+        double bearingAccuracy=loc.hasBearingAccuracy()?loc.getBearingAccuracyDegrees():Double.NaN;
+        DeadReckoning.Prediction reference=inertialEnabled ? deadReckoning.observeEstimate(now):null;
+        if (publication.blocks(reference)) reference=null;
+        boolean accepted=policy.offer(f,now,reference,speed,speedAccuracy,bearing,bearingAccuracy);
+        if (recording) diagnostics.callback(name,now,f.elapsed,f.accuracy,policy.lastOfferReason(name));
+        if (!accepted) {
+            String reason=policy.lastOfferReason(name);
+            if ("track_conflict".equals(reason) && "gps".equals(name)) discardAid(name);
             if ("jump".equals(reason) || "inaccurate".equals(reason) || "invalid".equals(reason)) {
                 nativeAltitude.remove(name);
                 deadReckoning.forgetReference(name);
@@ -419,10 +456,6 @@ public final class LocationService extends Service {
         nativeAltitude.update(name,loc.isMock(),loc.getElapsedRealtimeNanos(),now,
                 loc.getLatitude(),loc.getLongitude(),loc.hasAltitude(),loc.getAltitude(),
                 loc.hasVerticalAccuracy(),loc.getVerticalAccuracyMeters());
-        double speed=loc.hasSpeed()?loc.getSpeed():Double.NaN;
-        double speedAccuracy=loc.hasSpeedAccuracy()?loc.getSpeedAccuracyMetersPerSecond():Double.NaN;
-        double bearing=loc.hasBearing()?loc.getBearing():Double.NaN;
-        double bearingAccuracy=loc.hasBearingAccuracy()?loc.getBearingAccuracyDegrees():Double.NaN;
         if ("gps".equals(name)) {
             gnssAltitude.update(loc.getProvider(), loc.isMock(), loc.getElapsedRealtimeNanos(), now,
                     loc.getLatitude(), loc.getLongitude(), loc.hasAltitude(), loc.getAltitude(),
@@ -454,13 +487,27 @@ public final class LocationService extends Service {
         } else if (inertialEnabled) {
             deadReckoning.observeReference(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
         }
-        recordFix(f,loc,anchored);
+        recordFix(f,loc,anchored,now);
     }
     private static Object finiteOrNull(double value) { return Double.isFinite(value)?value:JSONObject.NULL; }
     boolean fullTrackingEnabled() { return getSharedPreferences("native_gnss",MODE_PRIVATE).getBoolean("full_tracking",true); }
     synchronized void setFullTrackingEnabled(boolean enabled) {
         getSharedPreferences("native_gnss",MODE_PRIVATE).edit().putBoolean("full_tracking",enabled).apply();
         if (running) { gnss.stop(); gnss.start(enabled); }
+    }
+    synchronized void setSourcePreferences(SourcePreferences preferences) {
+        sourcePreferences=preferences;
+        policy.setSourcePreferences(preferences,SystemClock.elapsedRealtimeNanos());
+        publication.setSourcePreferences(preferences);
+        if (running) maintainProviders();
+    }
+    private JSONObject sourcePreferencesJson() throws org.json.JSONException {
+        JSONObject rejected=new JSONObject();
+        for (int i=0;i<4;i++) {
+            String source=SourcePreferences.sourceAt(i);
+            rejected.put(source,sourcePreferences.rejected(source));
+        }
+        return new JSONObject().put("preferred",sourcePreferences.preferred).put("rejected",rejected);
     }
     synchronized void setInertialEnabled(boolean enabled) {
         getSharedPreferences("native_inertial", MODE_PRIVATE).edit().putBoolean("enabled",enabled).apply();
@@ -482,8 +529,8 @@ public final class LocationService extends Service {
                 .put("error", error == null ? JSONObject.NULL : error)
                 .put("registered",listeners.containsKey(name)).put("sample_state",policy.sourceReason(name,SystemClock.elapsedRealtimeNanos()));
     }
-    synchronized JSONObject snapshot() throws Exception { return snapshot(running); }
-    private JSONObject snapshot(boolean available) throws Exception {
+    synchronized JSONObject snapshot() throws Exception { return snapshot(running,"ui"); }
+    private JSONObject snapshot(boolean available,String caller) throws Exception {
         long now = SystemClock.elapsedRealtimeNanos();
         policy.setAgingRate(profile.agingRate(now));
         deadReckoning.setUncertaintyGrowthScale(motion.uncertaintyGrowthScale());
@@ -493,12 +540,13 @@ public final class LocationService extends Service {
             if (available && issue != null) withdraw(name,issue,now);
             providers.put(name, provider(name));
         }
-        Selector.Fix f = available ? policy.selected(now) : null;
         DeadReckoning.Prediction estimate=available && inertialEnabled?deadReckoning.estimate(now):null;
-        DeadReckoning.Prediction predicted=estimate!=null && estimate.predictionAgeMillis>1500?estimate:null;
-        PositionPublication.Output output=available ? publication.select(f,predicted,now) : null;
+        PositionPublication.Output output=available ? publication.selectFrom(policy,estimate,now) : null;
+        Selector.Fix f = available ? policy.currentFix(now) : null;
+        if (recording) diagnostics.poll(caller,now,output,publication.earlyHandoverActive());
         JSONObject result = new JSONObject().put("protocol", 1).put("session_id", session)
                 .put("running", available).put("elapsed_realtime_nanos", now).put("providers", providers)
+                .put("source_preferences",sourcePreferencesJson())
                 .put("selection",new JSONObject().put("reason",available?policy.reason(now):"stopped")
                     .put("rejected_count",policy.rejectedCount()).put("switch_count",policy.switchCount()));
         Object sample = JSONObject.NULL;
@@ -528,7 +576,7 @@ public final class LocationService extends Service {
                 .put("last_correction",inertialEnabled?correctionJson(deadReckoning.lastDeviation()):JSONObject.NULL)
                 .put("reason",inertialEnabled?deadReckoning.reason(now):"disabled")
                 .put("active",output!=null && output.prediction!=null)
-                .put("handover_rejected",publication.handoverRejected())
+                .put("handover_rejected",publication.handoverRejected() || policy.superseded(estimate))
                 .put("sensors",motion.snapshot());
         Object velocity=gnssMotion;
         if (gnssMotion==null || now-gnssMotion.optLong("elapsed_realtime_nanos")>10_000_000_000L) velocity=JSONObject.NULL;
@@ -549,6 +597,7 @@ public final class LocationService extends Service {
                 .put("elapsed_realtime_nanos",out.elapsed)
                 .put("timestamp_ms",f!=null?f.timestamp:p.timestampMillis)
                 .put("is_mock",false).put("coordinate_system","WGS84");
+        if (p!=null && sourcePreferences.prefers("inertial")) sample.put("manual_ins_priority",true);
         if (out.positionFilter!=null) sample.put("position_filter",out.positionFilter);
         if (p!=null) sample.put("accuracy_kind","model_estimate").put("anchor_source","gps")
                 .put("anchor_elapsed_realtime_nanos",p.anchorElapsed).put("prediction_age_ms",p.predictionAgeMillis)
@@ -630,7 +679,8 @@ public final class LocationService extends Service {
                         health.post(this::finishBridgeStop);
                     }
                     if (!live && external) break;
-                    response = external ? null : snapshot(live && (!stopping || isLogging()));
+                    response = external ? null : snapshot(live && (!stopping || isLogging()),
+                            command.equals("snapshot")?"socket":"control");
                     if (stopping) response.put("running",false);
                 }
                 if (external) response = ExternalBleSnapshot.snapshot(this);

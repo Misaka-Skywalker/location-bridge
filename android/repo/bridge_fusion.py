@@ -75,10 +75,11 @@ def validate_snapshot(value):
         anchor = sample.get('anchor_elapsed_realtime_nanos')
         predicted = sample.get('prediction_age_ms')
         if (sample.get('accuracy_kind') != 'model_estimate' or sample.get('anchor_source') != 'gps'
-                or not _integer(anchor, minimum=1) or anchor > sample_stamp):
+                or not _integer(anchor, minimum=1) or anchor >= sample_stamp):
             raise ValueError('invalid_inertial_metadata')
-        _number(predicted, 1500, math.inf)
-        if predicted <= 1500 or not math.isclose(predicted, (sample_stamp-anchor)/1e6, rel_tol=0, abs_tol=1e-6):
+        _number(predicted, 0, math.inf)
+        minimum = 0 if sample.get('manual_ins_priority') is True else 1500
+        if predicted <= minimum or not math.isclose(predicted, (sample_stamp-anchor)/1e6, rel_tol=0, abs_tol=1e-6):
             raise ValueError('invalid_inertial_metadata')
     return value
 
@@ -107,6 +108,8 @@ def parse_snapshot(raw, run_id, sequence, now, roundtrip_seconds):
         for key in ('accuracy_kind','anchor_source','anchor_elapsed_realtime_nanos',
                     'elapsed_realtime_nanos','prediction_age_ms'):
             fix[key] = sample[key]
+        if sample.get('manual_ins_priority') is True:
+            fix['manual_ins_priority'] = True
     return fix, (raw['session_id'], sample['sequence'])
 
 

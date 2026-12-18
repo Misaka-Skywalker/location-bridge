@@ -3,6 +3,8 @@ package org.locationbridge.source;
 /** Dispatch state describes a command request, not device connectivity. */
 final class TermuxLaunchState {
     static final long PENDING_MS=12_000;
+    // Termux's stop command can wait 50 seconds for receiver cleanup.
+    private static final long STOP_PENDING_MS=55_000;
     private static final long COMMAND_DISPLAY_MS = 60_000;
     final String state, operation, nonce, error;
     final long issued;
@@ -10,12 +12,14 @@ final class TermuxLaunchState {
         this.state=state; this.issued=issued; this.operation=operation; this.nonce=nonce; this.error=error;
     }
     String view(long now) {
-        if ("pending".equals(state) && (now < issued || now-issued > PENDING_MS)) return "unconfirmed";
+        long pendingMs = "stop".equals(operation) ? STOP_PENDING_MS : PENDING_MS;
+        if ("pending".equals(state) && (now < issued || now-issued > pendingMs)) return "unconfirmed";
         return state;
     }
-    static boolean showCommand(long issued, long reportSent, long now) {
-        // A report at or after dispatch supersedes the command even after the report expires.
-        return issued > 0 && now >= issued && now - issued <= COMMAND_DISPLAY_MS && issued > reportSent;
+    static boolean showCommand(long issued,long reportSent,long now,boolean updateRequired) {
+        // A newer link report cannot resolve a component compatibility error.
+        return issued > 0 && now >= issued && now - issued <= COMMAND_DISPLAY_MS
+                && (updateRequired || issued > reportSent);
     }
     boolean busy(TermuxCommand command,long now) {
         return command.isStart() && ("auto".equals(operation) || "usb".equals(operation) || "wifi".equals(operation)

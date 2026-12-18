@@ -420,6 +420,39 @@ class NemoReplacementTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_cli(['bridge', 'stop', '--expected-run', 'invalid'])
 
+    def test_stop_republishes_unconfirmed_cleanup_when_the_supervisor_has_already_exited(self):
+        session = Path(self.active['session_dir'])
+        service.atomic_json(session / 'final.status.json', dict(
+            run_id=self.run_id, phase='error', issue='clear_unconfirmed', clear_pending=True))
+        service.target_store().mkdir()
+        service.bridge_group.write_clear_pending(service.target_store(), self.first, True)
+        service.atomic_json(self.app / 'source-config.json',
+                            {'package': 'org.locationbridge.source', 'helper_key': '11' * 32})
+        async def confirm_selection_is_locked(*_):
+            with (self.app / 'selection.lock').open('a+') as selection:
+                with self.assertRaises(BlockingIOError):
+                    service.fcntl.flock(selection, service.fcntl.LOCK_EX | service.fcntl.LOCK_NB)
+
+        with mock.patch.object(service, 'TASK', self.app), \
+                mock.patch.object(service, 'publish_status', side_effect=confirm_selection_is_locked) as publish, \
+                contextlib.redirect_stdout(StringIO()):
+            self.assertEqual(self.run_cli(['bridge', 'stop', '--expected-run', self.run_id]), 1)
+        publish.assert_awaited_once()
+        report, _ = publish.await_args.args
+        self.assertEqual(report['run_id'], self.run_id)
+        self.assertEqual(report['phase'], 'error')
+        self.assertEqual(report['issue'], 'clear_unconfirmed')
+        self.assertIs(report['clear_pending'], True)
+        self.assertFalse((session / 'stop.json').exists())
+
+    def test_stop_does_not_republish_if_a_new_run_replaces_the_stopped_run(self):
+        self.finish_run()
+        next_info = self.publish(self.other_id)
+        with mock.patch.object(service, 'current', side_effect=[self.active, self.active, next_info]), \
+                mock.patch.object(service, 'report_status') as report, contextlib.redirect_stdout(StringIO()):
+            self.assertEqual(self.run_cli(['bridge', 'stop', '--expected-run', self.run_id]), 0)
+        report.assert_not_called()
+
     def test_new_start_removes_only_abandoned_fixes(self):
         session = Path(self.active['session_dir'])
         self.finish_run()
@@ -888,7 +921,7 @@ class FusionCollectorIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(read_fix(path / 'fix.json')[1], saved)
                 # A still-eligible receiver can resume across phone measurements.
                 # Its age remains anchored at the original reception.
-                for stage, source, sequence in [('gps_return4', 'gps', 5), ('ble_over_inertial', 'ble_lns', 6),
+                for stage, source, sequence in [('gps_return4', 'gps', 5), ('ble_over_inertial', 'inertial', 6),
                                                 ('gps_return6', 'gps', 7), ('ble_return', 'ble_lns', 8),
                                                 ('gps_return7', 'gps', 9)]:
                     await until(lambda: stage_calls.get(stage, 0) >= 2)
@@ -981,6 +1014,30 @@ class FusionRevocationTests(unittest.IsolatedAsyncioTestCase):
                     while client.count<4: await asyncio.sleep(.01)
                 await asyncio.sleep(.03)
                 self.assertTrue(json.loads((path/'fix.json').read_text()).get('unavailable'))
+            finally:
+                done.set(); await task
+
+    async def test_new_session_with_replayed_sample_revokes_old_fix(self):
+        import asyncio
+        class Client:
+            count = 0
+            def request_snapshot(self, key):
+                self.count += 1
+                return {'running': True, 'session_id': 's' if self.count == 1 else 'new',
+                        'sample': {'elapsed_realtime_nanos': 100}, 'providers': {}}
+            def parse_snapshot(self, raw, run_id, sequence, now, rtt):
+                return ({'run_id': run_id, 'sequence': sequence, 'source': 'gps',
+                         'latitude': 1, 'longitude': 2, 'accuracy_m': 3,
+                         'received_monotonic': now, 'age_at_receive_ms': 0},
+                        (raw['session_id'], 1))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp); done = asyncio.Event(); client = Client()
+            task = asyncio.create_task(service.collect_fusion(path, 'run', done, 'key', client))
+            try:
+                async with asyncio.timeout(3):
+                    while client.count < 2: await asyncio.sleep(.01)
+                await asyncio.sleep(.03)
+                self.assertTrue(json.loads((path / 'fix.json').read_text()).get('unavailable'))
             finally:
                 done.set(); await task
 

@@ -84,6 +84,52 @@ public final class CoordinatedTurnTest {
         }
     }
 
+    private static void shallowBank() {
+        double[][] cases={{72,.45,0},{210,.22,.8}};
+        for (double[] scenario:cases) {
+            DeadReckoning ins=new DeadReckoning();
+            double speed=scenario[0],rate=Math.toRadians(scenario[1]),bank=Math.atan(speed*rate/9.80665);
+            long lastFix=START+5*Selector.SECOND;
+            anchor(ins,START,START,speed);
+            for (long t=START+STEP;t<=lastFix+10*Selector.SECOND;t+=STEP) {
+                double course=rate*(t-lastFix)/Selector.SECOND;
+                double vibration=Math.toRadians(scenario[2])*Math.sin((t-START)/(.25*Selector.SECOND)*2*Math.PI);
+                frame(ins,t,rate*Math.cos(bank)+vibration/25,rate*Math.sin(bank)+vibration,course,0,0);
+                if (t==lastFix) anchor(ins,t,t,speed);
+            }
+            DeadReckoning.Prediction p=ins.predict(lastFix+10*Selector.SECOND);
+            near(p.bearingDegrees,10*scenario[1],.1,"shallow bank follows the track after GNSS loss");
+        }
+    }
+
+    private static void partialLateralAcceleration() {
+        arc(RATE,1.7,0);
+    }
+
+    private static void changingBank() {
+        DeadReckoning ins=new DeadReckoning();
+        anchor(ins,START,START,SPEED);
+        double initialRate=.3*RATE;
+        double course=0,lastBank=Math.atan(SPEED*initialRate/9.80665);
+        for (int i=1;i<=230;i++) {
+            double seconds=i*.05;
+            long time=START+i*STEP;
+            double rollIn=Math.max(0,Math.min(1,(seconds-4.5)/2));
+            double rollOut=Math.max(0,Math.min(1,(seconds-8.5)/2));
+            double rate=(initialRate+rollIn*(RATE-initialRate))*(1-rollOut);
+            double bank=Math.atan(SPEED*rate/9.80665),rollRate=(bank-lastBank)/.05;
+            double c=Math.cos(course),s=Math.sin(course);
+            double tilt=rate*Math.sin(bank);
+            check(ins.acceleration(time,0,0,0,Math.hypot(rate,rollRate),null,rate*Math.cos(bank),
+                    tilt*c+rollRate*s,-tilt*s+rollRate*c,time),"changing bank frame");
+            if (i==110) near(ins.estimate(time).turnRateDegreesPerSecond,1.3,.25,"turn rate follows roll-in");
+            if (i==185) near(ins.estimate(time).turnRateDegreesPerSecond,1.25,.3,"turn rate follows roll-out");
+            if (i==216) near(ins.estimate(time).turnRateDegreesPerSecond,0,.02,"no trailing turn on straight track");
+            lastBank=bank;
+            course+=rate*.05;
+        }
+    }
+
     private static void delayedAcrossConfirmation() {
         DeadReckoning live=new DeadReckoning(),delayed=new DeadReckoning();
         anchor(live,START,START,SPEED);
@@ -150,6 +196,9 @@ public final class CoordinatedTurnTest {
     public static void main(String[] args) {
         projection();
         turnsAndReplay();
+        shallowBank();
+        partialLateralAcceleration();
+        changingBank();
         delayedAcrossConfirmation();
         handling();
         dropoutAndReset();

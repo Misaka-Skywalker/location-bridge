@@ -2,129 +2,154 @@ package org.locationbridge.source;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
-/** Engineering policy, not an aviation navigation or integrity standard. */
+/** Validates measurements before they can affect either publication or INS calibration. */
 final class NativeLocationPolicy {
-    private static final long S=1_000_000_000L;
-    private static final long GPS_MAX=10*S, FUSED_MAX=5*S;
-    private static final double DELIVERY_JITTER=0.25;
+    private static final long S=Selector.SECOND, GPS_MAX=10*S, FUSED_MAX=5*S;
+    private static final String[] ORDER={"gps","fused","network"};
     private final Map<String,Selector.Fix> candidates=new HashMap<>();
     private final Map<String,Long> seen=new HashMap<>(), cutoffs=new HashMap<>();
     private final Map<String,String> sourceReasons=new HashMap<>();
+    private final Map<String,Recovery> recoveries=new HashMap<>();
+    private SourcePreferences preferences=SourcePreferences.AUTO;
     private Selector.Fix anchor;
-    private Selector.Fix previousGps;
-    private long gpsDeliveryDelay, previousGpsDeliveryDelay, fusedDeliveryDelay;
     private String current, previousSource;
-    private static final class Challenge { int count; long first; }
-    private final Map<String,Challenge> challenges = new HashMap<>();
-    private static final class Recovery {
-        Selector.Fix last;
-        long first;
-        int count;
-    }
-    private final Map<String,Recovery> recoveries = new HashMap<>();
     private long rejects, switches;
     private double agingRate=20;
     private String lastReason="waiting";
+    private Track gpsTrack;
+    private long supersededInsAnchor;
+    private DeadReckoning.Prediction lastPublishedIns;
+    private final Consumer<String> discardAid;
 
-    private static boolean supported(String source) { return "gps".equals(source)||"fused".equals(source)||"network".equals(source); }
-    private static long maxAge(String source) { return "fused".equals(source)?FUSED_MAX:GPS_MAX; }
-    private static boolean materiallyBetter(double candidate,double incumbent) {
-        return candidate<=incumbent*.75 && incumbent-candidate>=5;
+    NativeLocationPolicy() { this(source -> {}); }
+    NativeLocationPolicy(Consumer<String> discardAid) { this.discardAid=discardAid; }
+
+    private static boolean supported(String source) {
+        return "gps".equals(source) || "fused".equals(source) || "network".equals(source);
     }
-    private double score(Selector.Fix f,long now) { return f.accuracy + agingRate*((now-f.elapsed)/(double)S); }
+    private static long maxAge(String source) { return "fused".equals(source)?FUSED_MAX:GPS_MAX; }
     synchronized void setAgingRate(double metersPerSecond) {
         agingRate=Double.isFinite(metersPerSecond)?Math.max(20,Math.min(460,metersPerSecond)):20;
     }
-    private static int priority(String source) { return "gps".equals(source)?0:"fused".equals(source)?1:2; }
+
+    synchronized void setSourcePreferences(SourcePreferences next,long now) {
+        SourcePreferences prior=preferences;
+        preferences=next;
+        if (next.rejected("inertial")) lastPublishedIns=null;
+        for (String source:ORDER) {
+            if (prior.rejected(source)!=next.rejected(source)) {
+                withdraw(source,now);
+                sourceReasons.put(source,next.rejected(source)?"manual_rejection":"waiting");
+            }
+        }
+        reconcile(now);
+    }
+
     private static double distance(Selector.Fix a,Selector.Fix b) {
         return Selector.distanceMeters(a.latitude,a.longitude,b.latitude,b.longitude);
     }
-    private double gpsDelayAdjustment(Selector.Fix gps, Selector.Fix fused) {
-        double extraDelay = (Math.min(gpsDeliveryDelay,previousGpsDeliveryDelay)-fusedDeliveryDelay)/(double)S;
-        if (agingRate<60 || extraDelay<=DELIVERY_JITTER || gpsDeliveryDelay>1_500_000_000L
-                || previousGps==null || gps.accuracy>25 || previousGps.accuracy>25
-                || fused.accuracy>50 || Math.abs(gps.latitude)>89) return 0;
-
-        double dt = (gps.elapsed-previousGps.elapsed)/(double)S;
-        double horizon = (fused.elapsed-gps.elapsed)/(double)S;
-        long receiptGap = (fused.elapsed+fusedDeliveryDelay)-(gps.elapsed+gpsDeliveryDelay);
-        if (dt<0.25 || dt>1.5 || horizon < -dt || horizon>2 || Math.abs(receiptGap)>S) return 0;
-        double measuredSpeed = distance(previousGps,gps)/dt;
-        double speedError = (gps.accuracy+previousGps.accuracy)/dt;
-        double speed = Math.min(agingRate-20,measuredSpeed-speedError);
-        // The adaptive rate includes up to 10 m/s of GNSS speed uncertainty.
-        if (speed<=0 || Math.abs(measuredSpeed-agingRate)>speedError+10) return 0;
-
-        // Allow the normal reporting phase between callbacks even when GPS is delivered late.
-        double phaseAdjustment = agingRate*(Math.max(0,horizon-extraDelay-1)-Math.max(0,horizon-1));
-        // Check the fused fix at its own measurement time using the GPS track.
-        double fraction = horizon/dt;
-        double lat = gps.latitude + (gps.latitude-previousGps.latitude)*fraction;
-        double lonStep = Math.IEEEremainder(gps.longitude-previousGps.longitude,360);
-        double lon = Math.IEEEremainder(gps.longitude + lonStep*fraction,360);
-        double residual = Selector.distanceMeters(lat,lon,fused.latitude,fused.longitude);
-        double gpsError = Math.abs(1+fraction)*gps.accuracy + Math.abs(fraction)*previousGps.accuracy;
-        // Error of linear projection under an 8 m/s² acceleration budget.
-        double referenceError = gpsError + 4*Math.abs(horizon*(dt+horizon));
-        if (referenceError>50) return 0;
-        // With a contradictory fix, keep the one-cycle allowance for callbacks
-        // arriving in reverse order, without awarding a delay advantage.
-        if (residual > 1.5*Math.hypot(fused.accuracy,referenceError)) return phaseAdjustment;
-
-        // Use the lower speed estimate and discount small delivery jitter.
-        return phaseAdjustment+speed*(extraDelay-DELIVERY_JITTER);
-    }
     private static boolean plausible(Selector.Fix a,Selector.Fix b) {
-        if (b.elapsed <= a.elapsed) return false;
-        double dt=(b.elapsed-a.elapsed)/(double)S;
-        return distance(a,b)<=450.0*dt+3.0*(a.accuracy+b.accuracy)+100.0;
+        double dt=Math.abs(b.elapsed-a.elapsed)/(double)S;
+        return distance(a,b)<=450*dt+3*(a.accuracy+b.accuracy)+100;
     }
-    private static boolean plausibleEither(Selector.Fix a,Selector.Fix b) {
-        double dt=Math.abs((double)b.elapsed-a.elapsed)/S;
-        return distance(a,b)<=450.0*dt+3.0*(a.accuracy+b.accuracy)+100.0;
+
+    /** Project only over a short interval. A late callback must be tested at its measurement time. */
+    private static final class Track {
+        final Selector.Fix fix;
+        final double east,north,velocityError;
+        Track(Selector.Fix fix,double speed,double sigma,double course,double error) {
+            this.fix=fix;
+            boolean precise=speed>=0 && speed<=450 && sigma>=0 && sigma<=5;
+            boolean still=precise && speed+2*sigma<=1;
+            boolean directed=precise && speed>=2*sigma && course>=0 && course<360 && error>=0 && error<=15;
+            double v=still?0:directed?speed:Double.NaN;
+            double angle=still?0:Math.toRadians(course);
+            east=v*Math.sin(angle);
+            north=v*Math.cos(angle);
+            velocityError=still?1:sigma+speed*Math.toRadians(error);
+        }
+        // A short baseline can bound travel without estimating a noisy direction.
+        double travelRate=Double.NaN;
+        void compareWith(Track previous) {
+            if (previous==null || previous.fix.accuracy>50 || fix.accuracy>50) return;
+            double interval=(fix.elapsed-previous.fix.elapsed)/(double)S;
+            if (interval>=.5 && interval<=5) {
+                double margin=2*(fix.accuracy+previous.fix.accuracy);
+                travelRate=(distance(previous.fix,fix)+margin)/interval+7.5*interval;
+            }
+        }
+        boolean conflicts(Selector.Fix candidate,double agingRate) {
+            double dt=(candidate.elapsed-fix.elapsed)/(double)S;
+            if (Math.abs(dt)>10 || Math.abs(fix.latitude)>85) return false;
+            double allowance=40+2*Math.min(60,fix.accuracy)+2*Math.min(60,candidate.accuracy)+7.5*dt*dt;
+            if (!Double.isFinite(east)) {
+                double rate=Double.isFinite(travelRate)?Math.max(agingRate,travelRate):
+                        agingRate>20?agingRate:Double.POSITIVE_INFINITY;
+                return Double.isFinite(rate) && distance(fix,candidate)>allowance+rate*Math.abs(dt);
+            }
+            double[] p=DeadReckoning.offset(fix.latitude,fix.longitude,east*dt,north*dt);
+            return Selector.distanceMeters(p[0],p[1],candidate.latitude,candidate.longitude)
+                    >allowance+2*velocityError*Math.abs(dt);
+        }
     }
-    private boolean freshInput(Selector.Fix f,long now) {
-        return f != null && Selector.valid(f,now) && f.accuracy<=1000 && now-f.elapsed<=maxAge(f.source);
+
+    private static boolean conflictsWithIns(Selector.Fix f,DeadReckoning.Prediction p) {
+        double dt=(f.elapsed-p.elapsed)/(double)S;
+        double angle=Math.toRadians(p.bearingDegrees);
+        double[] at=DeadReckoning.offset(p.latitude,p.longitude,
+                dt*p.speedMetersPerSecond*Math.sin(angle),dt*p.speedMetersPerSecond*Math.cos(angle));
+        // Model uncertainty grows quadratically. Never let it authorize a distant cell-site fix.
+        double limit=75+2*Math.min(100,f.accuracy)+Math.min(500,2*p.uncertaintyMeters)+7.5*dt*dt;
+        return Selector.distanceMeters(at[0],at[1],f.latitude,f.longitude)>limit;
+    }
+
+    private static final class Recovery {
+        final long first;
+        Track last;
+        int count;
+        Recovery(long start) { first=start; }
+    }
+    private boolean confirmed(Track observation) {
+        Selector.Fix f=observation.fix;
+        Recovery r=recoveries.get(f.source);
+        if (r==null || f.elapsed-r.first>GPS_MAX || !plausible(r.last.fix,f)
+                || r.last.conflicts(f,agingRate)) {
+            r=new Recovery(f.elapsed);
+            recoveries.put(f.source,r);
+        }
+        observation.compareWith(r.last);
+        r.last=observation;
+        return ++r.count>=3 && f.elapsed-r.first>=2*S;
     }
     private boolean fresh(Selector.Fix f,long now) {
-        // An older provider can still be a fresh fallback. Keep checking it
-        // against the newest anchor as the incumbent moves.
-        return freshInput(f,now) && (anchor==null || f==anchor || plausibleEither(anchor,f));
+        return f!=null && !preferences.rejected(f.source) && now>=f.elapsed && now-f.elapsed<=maxAge(f.source)
+                && (anchor==null || f==anchor || plausible(anchor,f));
+    }
+    synchronized Selector.Fix standby(long now) {
+        Selector.Fix fused=candidates.get("fused"), network=candidates.get("network");
+        return fresh(fused,now)?fused:fresh(network,now)?network:null;
     }
     private Selector.Fix best(long now) {
-        boolean good=false;
-        for(String s:new String[]{"gps","fused"}) {
-            Selector.Fix f=candidates.get(s); if (fresh(f,now) && f.accuracy<=100) good=true;
-        }
-        Selector.Fix winner=null;
-        for(String s:new String[]{"gps","fused","network"}) {
-            Selector.Fix f=candidates.get(s);
-            if (!fresh(f,now) || (good && "network".equals(s))) continue;
-            if (winner==null || score(f,now)<score(winner,now) || (score(f,now)==score(winner,now) && priority(s)<priority(winner.source))) winner=f;
-        }
-        return winner;
-    }
-    private void activate(Selector.Fix f) {
-        if (f==null) { current=null; return; }
-        if (previousSource!=null && !previousSource.equals(f.source)) switches++;
-        current=f.source; previousSource=f.source;
-        if (anchor==null || f.elapsed>anchor.elapsed) anchor=f;
-        lastReason="eligible";
-        challenges.clear();
+        Selector.Fix preferred=candidates.get(preferences.preferred);
+        if (fresh(preferred,now)) return preferred;
+        Selector.Fix gps=candidates.get("gps");
+        return fresh(gps,now)?gps:standby(now);
     }
     private Selector.Fix reconcile(long now) {
-        Selector.Fix selected=current==null?null:candidates.get(current);
-        if (!fresh(selected,now)) {
-            current=null;
-            Selector.Fix replacement=best(now);
-            if (replacement!=null) { activate(replacement); return replacement; }
-            recoveries.entrySet().removeIf(e -> now >= e.getValue().last.elapsed && now - e.getValue().last.elapsed > maxAge(e.getKey()));
-            if (anchor!=null && now>=anchor.elapsed && now-anchor.elapsed>GPS_MAX)
-                lastReason = recoveries.isEmpty() ? "stale" : "reacquiring";
+        Selector.Fix selected=best(now);
+        current=selected==null?null:selected.source;
+        if (selected==null) {
+            recoveries.entrySet().removeIf(e -> now-e.getValue().last.fix.elapsed>maxAge(e.getKey()));
+            if (anchor!=null && now-anchor.elapsed>GPS_MAX)
+                lastReason=recoveries.isEmpty()?"stale":"reacquiring";
             return null;
         }
+        if (previousSource!=null && !previousSource.equals(current)) switches++;
+        previousSource=current;
         if (anchor==null || selected.elapsed>anchor.elapsed) anchor=selected;
+        lastReason="eligible";
         return selected;
     }
     private boolean reject(String source,String reason) {
@@ -132,86 +157,103 @@ final class NativeLocationPolicy {
         if (supported(source)) sourceReasons.put(source,reason);
         return false;
     }
+    synchronized boolean superseded(DeadReckoning.Prediction p) {
+        return p!=null && p.anchorElapsed==supersededInsAnchor;
+    }
+    synchronized void observeOutput(PositionPublication.Output output,DeadReckoning.Prediction estimate) {
+        if (output!=null && output.prediction!=null) lastPublishedIns=output.prediction;
+        else if ((output!=null && "gps".equals(output.source)) ||
+                (estimate!=null && ("disagree".equals(estimate.speedCheck) || superseded(estimate))))
+            lastPublishedIns=null;
+    }
+    private boolean insConflict(Selector.Fix f,DeadReckoning.Prediction p,long now) {
+        if (preferences.rejected("inertial")) return false;
+        if (PositionPublication.usable(p,now)) return !superseded(p) && conflictsWithIns(f,p);
+        // Short IMU gaps must not erase the last known trajectory. This history only
+        // screens auxiliary inputs. It cannot authorize continued inertial publication.
+        return p==null && !"gps".equals(f.source) && lastPublishedIns!=null
+                && now-lastPublishedIns.elapsed<=GPS_MAX && !superseded(lastPublishedIns)
+                && conflictsWithIns(f,lastPublishedIns);
+    }
+    private void discard(String source) {
+        candidates.remove(source);
+        if (anchor!=null && source.equals(anchor.source)) anchor=null;
+        recoveries.remove(source);
+        discardAid.accept(source);
+    }
+    // An auxiliary callback may precede a delayed GNSS observation or a fresh IMU frame.
+    synchronized void recheckStandby(DeadReckoning.Prediction estimate,long now) {
+        for (String source:ORDER) {
+            if ("gps".equals(source)) continue;
+            Selector.Fix cached=candidates.get(source);
+            if (cached!=null && now-cached.elapsed<=maxAge(source)
+                    && ((gpsTrack!=null && gpsTrack.conflicts(cached,agingRate)) || insConflict(cached,estimate,now))) {
+                discard(source);
+                reject(source,"track_conflict");
+            }
+        }
+    }
     synchronized boolean offer(Selector.Fix f,long now) {
+        return offer(f,now,null,Double.NaN,Double.NaN,Double.NaN,Double.NaN);
+    }
+    synchronized boolean offer(Selector.Fix f,long now,DeadReckoning.Prediction estimate,
+                               double speed,double speedAccuracy,double course,double courseAccuracy) {
         if (f==null || !supported(f.source)) return reject(null,"invalid");
-        if (!Selector.valid(f,now) || f.timestamp <= 0 || f.sequence <= 0) return reject(f.source,"invalid");
-        if (now-f.elapsed>maxAge(f.source)) return reject(f.source,"stale");
-        if (f.accuracy>1000) return reject(f.source,"inaccurate");
-        if (f.elapsed<=cutoffs.getOrDefault(f.source,0L) || f.elapsed<=seen.getOrDefault(f.source,0L)) return reject(f.source,"out_of_order");
-        seen.put(f.source,f.elapsed);
-        Selector.Fix selected=reconcile(now);
-        boolean olderThanAnchor = anchor!=null && f.elapsed<=anchor.elapsed;
-        if (anchor!=null && !plausibleEither(anchor,f)) {
-            if (!olderThanAnchor && selected==null && now-anchor.elapsed>GPS_MAX) {
-                Recovery recovery = recoveries.get(f.source);
-                if (recovery == null || f.elapsed-recovery.first>GPS_MAX || !plausible(recovery.last,f)) {
-                    recovery = new Recovery(); recovery.first=f.elapsed; recovery.count=1;
-                    recoveries.put(f.source,recovery);
-                } else recovery.count++;
-                recovery.last=f;
-                if (recovery.count<3 || f.elapsed-recovery.first<2*S) return reject(f.source,"reacquiring");
-                // Drop pre-loss candidates, then re-anchor to this unchanged fix.
-                candidates.clear(); current=null; anchor=null; previousGps=null;
-                recoveries.clear();
-            } else return reject(f.source,"jump");
-        } else { recoveries.clear(); }
-        Selector.Fix previous=candidates.put(f.source,f); sourceReasons.put(f.source,"eligible");
-        if ("gps".equals(f.source)) {
-            previousGps=previous;
-            previousGpsDeliveryDelay=gpsDeliveryDelay;
-            gpsDeliveryDelay=now-f.elapsed;
-        } else if ("fused".equals(f.source)) {
-            fusedDeliveryDelay=now-f.elapsed;
+        String source=f.source;
+        if (preferences.rejected(source)) return reject(source,"manual_rejection");
+        if (!Selector.valid(f,now) || f.timestamp<=0 || f.sequence<=0) return reject(source,"invalid");
+        if (now-f.elapsed>maxAge(source)) return reject(source,"stale");
+        if (f.accuracy>1000) return reject(source,"inaccurate");
+        if (f.elapsed<=cutoffs.getOrDefault(source,0L) || f.elapsed<=seen.getOrDefault(source,0L))
+            return reject(source,"out_of_order");
+        seen.put(source,f.elapsed);
+        boolean gps="gps".equals(source);
+        boolean trackConflict=gpsTrack!=null && gpsTrack.conflicts(f,agingRate);
+        boolean insConflict=insConflict(f,estimate,now);
+        if (!gps && (trackConflict || insConflict)) {
+            // A repeated network coordinate (including its fused mirror) is not corroboration.
+            discard(source);
+            return reject(source,"track_conflict");
         }
-        if (selected==null) { activate(best(now)); return true; }
-        if (f.source.equals(current)) {
-            if (anchor==null || f.elapsed>anchor.elapsed) anchor=f;
-            lastReason="eligible"; return true;
+        boolean jump=anchor!=null && !plausible(anchor,f);
+        Track observation=new Track(f,speed,speedAccuracy,course,courseAccuracy);
+        if (jump || trackConflict || insConflict) {
+            boolean primaryRecovery=gps && anchor!=null && !"gps".equals(anchor.source);
+            if (jump && !primaryRecovery && (f.elapsed<=anchor.elapsed || now-anchor.elapsed<=GPS_MAX))
+                return reject(source,"jump");
+            if (!confirmed(observation))
+                return reject(source,trackConflict || insConflict?"track_conflict":"reacquiring");
+            // A consistent new GNSS track can correct a drifted INS, even before a weak fix
+            // qualifies for alignment. Do not let the old anchor veto every subsequent fix.
+            if (insConflict) supersededInsAnchor=estimate.anchorElapsed;
+            for (String name:ORDER) if (candidates.containsKey(name)) discard(name);
+            recoveries.clear();
+            anchor=null;
+            gpsTrack=null;
+        } else recoveries.remove(source);
+        if (gps) {
+            observation.compareWith(gpsTrack);
+            gpsTrack=observation;
+            recheckStandby(estimate,now);
         }
-        // Network is a fallback, never a challenger while a precise GPS/fused fix exists.
-        boolean precise=false;
-        for(String source:new String[]{"gps","fused"}) {
-            Selector.Fix x=candidates.get(source); if (freshInput(x,now) && x.accuracy<=100) precise=true;
-        }
-        // Allow one normal one-second reporting interval of phase difference.
-        // Beyond that interval, age continues to matter, especially at speed.
-        double delta=(f.elapsed-selected.elapsed)/(double)S;
-        double incumbent=selected.accuracy+agingRate*Math.max(0,delta-1);
-        double proposed=f.accuracy+agingRate*Math.max(0,-delta-1);
-        if ("fused".equals(f.source) && "gps".equals(selected.source)) {
-            incumbent+=gpsDelayAdjustment(selected,f);
-        } else if ("gps".equals(f.source) && "fused".equals(selected.source)) {
-            proposed+=gpsDelayAdjustment(f,selected);
-        }
-        boolean primaryOverFallback = "network".equals(selected.source)
-                && ("gps".equals(f.source) || "fused".equals(f.source)) && f.accuracy <= 100;
-        if (!("network".equals(f.source) && precise) && (primaryOverFallback || materiallyBetter(proposed,incumbent))) {
-            Challenge challenge = challenges.get(f.source);
-            if (challenge == null || f.elapsed-challenge.first>maxAge(f.source)) {
-                challenge = new Challenge(); challenge.count=1; challenge.first=f.elapsed;
-                // The incumbent missed an entire reporting cycle before the previous
-                // challenge and still hasn't advanced. Count that observation as well.
-                if (previous!=null && previous.elapsed-selected.elapsed>=S && fresh(previous,now)
-                        && materiallyBetter(previous.accuracy,score(selected,previous.elapsed))) {
-                    challenge.first=previous.elapsed; challenge.count++;
-                }
-                challenges.put(f.source,challenge);
-            } else challenge.count++;
-            if (challenge.count>=2 && f.elapsed-challenge.first>=S) activate(f);
-        } else {
-            challenges.remove(f.source);
-        }
+        candidates.put(source,f);
+        sourceReasons.put(source,"eligible");
+        reconcile(now);
         return true;
+    }
+    private void withdraw(String source,long now) {
+        cutoffs.put(source,Math.max(now,cutoffs.getOrDefault(source,0L)));
+        candidates.remove(source);
+        recoveries.remove(source);
+        if (anchor!=null && source.equals(anchor.source)) anchor=null;
+        if ("gps".equals(source)) gpsTrack=null;
+        if (source.equals(current)) current=null;
     }
     synchronized void remove(String source,long now) {
         if (!supported(source) || now<=0) return;
-        cutoffs.put(source,Math.max(now,cutoffs.getOrDefault(source,0L)));
-        candidates.remove(source); sourceReasons.put(source,"disabled");
-        if ("gps".equals(source)) previousGps=null;
-        challenges.remove(source);
-        recoveries.remove(source);
-        if (source.equals(current)) current=null;
-        if (current == null) reconcile(now);
+        withdraw(source,now);
+        sourceReasons.put(source,"disabled");
+        reconcile(now);
     }
     synchronized Selector.Fix selected(long now) { return reconcile(now); }
     synchronized Selector.Fix currentFix(long now) {
@@ -224,8 +266,13 @@ final class NativeLocationPolicy {
     }
     synchronized String sourceReason(String source,long now) {
         if (!supported(source)) return "invalid";
+        if (preferences.rejected(source)) return "manual_rejection";
         Selector.Fix f=candidates.get(source);
         if (f!=null && now>=f.elapsed && now-f.elapsed>maxAge(source)) return "stale";
+        return lastOfferReason(source);
+    }
+    // Read immediately after offer(). A stale retained fix can mask a new rejection in sourceReason().
+    synchronized String lastOfferReason(String source) {
         return sourceReasons.getOrDefault(source,"waiting");
     }
     synchronized long rejectedCount() { return rejects; }

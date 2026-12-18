@@ -87,7 +87,7 @@ final class TermuxBridge {
                     .putExtra("com.termux.RUN_COMMAND_PATH",TermuxCommand.SCRIPT)
                     .putExtra("com.termux.RUN_COMMAND_ARGUMENTS",arguments)
                     .putExtra("com.termux.RUN_COMMAND_WORKDIR","/data/data/com.termux/files/home")
-                    .putExtra("com.termux.RUN_COMMAND_BACKGROUND",command.isTest())
+                    .putExtra("com.termux.RUN_COMMAND_BACKGROUND",command.runsInBackground())
                     .putExtra("com.termux.RUN_COMMAND_SESSION_ACTION","0")
                     .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT",callback);
             cancel(context,slots.slot(command));
@@ -100,8 +100,8 @@ final class TermuxBridge {
                 if (command.isStart()) slots.start=failed; else slots.auxiliary=failed;
                 write(p,slots); return "launch_failed";
             }
-            // The bounded synthetic test needs no terminal input. Keep the result display visible.
-            if (command.isTest()) return null;
+            // Disconnect and the bounded link test need no terminal input.
+            if (command.runsInBackground()) return null;
             try {
                 Intent terminal=context.getPackageManager().getLaunchIntentForPackage("com.termux");
                 if (terminal == null) throw new IllegalStateException("terminal unavailable");
@@ -134,22 +134,28 @@ final class TermuxBridge {
         synchronized (LOCK) {
             SharedPreferences p=prefs(context); TermuxLaunchSlots slots=read(p);
             Integer err=null, exit=null;
+            String stdout=null, stderr=null;
             try {
                 Bundle result=intent.getBundleExtra("result");
                 if (result != null && result.containsKey("err") && result.get("err") instanceof Integer) err=result.getInt("err");
                 if (result != null && result.containsKey("exitCode") && result.get("exitCode") instanceof Integer) exit=result.getInt("exitCode");
+                if (result != null && Integer.valueOf(2).equals(exit)) {
+                    stdout=result.getString("stdout");
+                    stderr=result.getString("stderr");
+                }
             } catch (RuntimeException ignored) { err=null; exit=null; }
             long now=SystemClock.elapsedRealtime();
             boolean refused=slots.start.accepts(id,now) && slots.start.operation!=null
                     && slots.start.operation.startsWith("test_") && Integer.valueOf(30).equals(exit)
                     && Integer.valueOf(-1).equals(err);
             boolean auxiliary=slots.auxiliary.accepts(id,now);
-            if (slots.receive(id,now,err,exit)) {
+            if (slots.receive(id,now,err,exit,stdout,stderr)) {
                 write(p,slots);
-                if (refused || (auxiliary && "session_changed".equals(slots.auxiliary.error))) {
+                TargetPickerText.Key stopError=auxiliary?TermuxLaunchSlots.stopErrorText(slots.auxiliary.error):null;
+                if (refused || stopError!=null) {
                     Language.init(context);
                     String message=refused ? LinkTestText.notSwitched(Language.code())
-                            : TargetPickerText.get(Language.code(),TargetPickerText.Key.STALE_SESSION);
+                            : TargetPickerText.get(Language.code(),stopError);
                     android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_LONG).show();
                 }
             }

@@ -62,7 +62,17 @@ public final class GroundPositionTest {
         long tick=now+15*S;
         crossing.observeGpsMotion(tick,tick,0,0.1,Double.NaN,Double.NaN);
         Selector.Fix corrected=point("gps",tick,0);
-        check(crossing.select(corrected,null,tick).position==corrected, "large correction immediately visible");
+        check(Math.abs(crossing.select(corrected,null,tick).position.longitude)>179.9998,
+                "a single large jump cannot move a confirmed stop");
+        tick+=S;
+        crossing.observeGpsMotion(tick,tick,0,0.1,Double.NaN,Double.NaN);
+        check(Math.abs(crossing.select(point("gps",tick,0),null,tick).position.longitude)>179.9998,
+                "two distant measurements still preserve the stop");
+        tick+=S;
+        crossing.observeGpsMotion(tick,tick,0,0.1,Double.NaN,Double.NaN);
+        corrected=point("gps",tick,0);
+        check(crossing.select(corrected,null,tick).position==corrected,
+                "a confirmed large correction resumes directly at the latest point");
 
         PositionPublication straight=new PositionPublication();
         for (int i=0;i<25;i++) {

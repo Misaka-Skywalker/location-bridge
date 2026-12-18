@@ -23,6 +23,16 @@ final class DashboardCatalog {
         add("先完成配对，才能连接设备。", "Complete pairing before connecting devices.", "デバイスに接続する前にペアリングを完了してください。", "기기를 연결하려면 먼저 페어링을 완료하세요.", "Завершите сопряжение перед подключением устройств.", "Completa la vinculación antes de conectar dispositivos.");
 
         add("定位来源", "Location source", "測位方法", "위치 출처", "Источник координат", "Origen de la ubicación");
+        add("自动", "Auto", "自動", "자동", "Авто", "Auto");
+        add("优先", "Prefer", "優先", "우선", "Предпочитать", "Preferir");
+        add("拒选", "Reject", "拒否", "거부", "Отклонить", "Rechazar");
+        add("恢复自动", "Reset to auto", "自動に戻す", "자동으로 복원", "Сбросить", "Restablecer");
+        add("确定", "OK", "OK", "확인", "ОК", "Aceptar");
+        add("取消", "Cancel", "キャンセル", "취소", "Отмена", "Cancelar");
+        add("至少保留一个来源", "Keep at least one source available", "少なくとも一つの提供元を残してください", "소스를 하나 이상 유지하세요", "Оставьте хотя бы один источник", "Mantén al menos una fuente disponible");
+        add("可优先使用一个来源，失效时自动切换。拒选 GNSS 后，INS 无法重新对准。使用 INS 需开启惯性推算，拒选 INS 仅停止输出。", "Preference applies only when the source is available. Rejecting GNSS prevents new INS alignment. INS also requires its main switch to be on. Rejecting INS only prevents its publication.", "優先は提供元が利用可能な場合のみ適用されます。GNSS を拒否すると新しい INS アライメントができません。INS のメインスイッチもオンにする必要があります。INS の拒否は配信のみを停止します。", "우선 설정은 소스를 사용할 수 있을 때만 적용됩니다. GNSS를 거부하면 새 INS 정렬이 중지됩니다. INS의 주 스위치도 켜야 합니다. INS 거부는 출력만 중지합니다.", "Приоритет действует только для доступного источника. Отклонение GNSS запрещает новую начальную выставку INS. Основной переключатель INS должен быть включён. Отклонение INS запрещает только выдачу данных.", "La preferencia solo se aplica si la fuente está disponible. Rechazar GNSS impide una nueva alineación INS. El interruptor principal de INS también debe estar activado. Rechazar INS solo impide publicar su salida.");
+        add("已拒选", "EXCLUDED", "除外済み", "제외됨", "ИСКЛЮЧЁН", "EXCLUIDA");
+        add("航迹冲突", "CONFLICT", "航跡不一致", "항적 불일치", "РАСХОЖД.", "CONFLICTO");
         reuseJaKo("水平精度", "Horizontal accuracy", "Точность по горизонтали", "Precisión horizontal");
         reuseJaKo("纬度", "Latitude", "Широта", "Latitud");
         reuseJaKo("经度", "Longitude", "Долгота", "Longitud");
