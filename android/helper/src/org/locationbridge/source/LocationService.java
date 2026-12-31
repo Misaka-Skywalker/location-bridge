@@ -31,6 +31,8 @@ public final class LocationService extends Service {
     private final DeadReckoning deadReckoning = new DeadReckoning();
     private final PositionPublication publication = new PositionPublication();
     private SourcePreferences sourcePreferences=SourcePreferences.AUTO;
+    private final Map<String,Long> lastManualRejection = new HashMap<>();
+    private boolean fixedMount;
     private NativeMotionSensors motion;
     private NativeGnssMonitor gnss;
     private JSONObject gnssMotion;
@@ -57,7 +59,7 @@ public final class LocationService extends Service {
     private final Runnable bridgeTimeout = this::checkBridgeTimeout;
     private int latestStartId;
     private LocationManager manager;
-    private long sequence;
+    private long sequence, lastReferenceAlignment;
     private FlightLogStore logs;
     private FlightLogDiagnostics diagnostics;
     private final ExecutorService logControl = Executors.newSingleThreadExecutor();
@@ -85,13 +87,13 @@ public final class LocationService extends Service {
         setSourcePreferences(SourceSettings.load(this));
         motion = new NativeMotionSensors(this, new NativeMotionSensors.Listener() {
             @Override public void onSample(long elapsed, double east, double north, double magnitude, double angularSpeed,
-                                           float[] calibrationPose, double[] turnRates) {
+                                           float[] calibrationPose, double[] turnRates, boolean leveledRaw, float[] restPose) {
                 synchronized (LocationService.this) {
                     if (running && inertialEnabled) {
                         deadReckoning.setUncertaintyGrowthScale(motion.uncertaintyGrowthScale());
                         deadReckoning.acceleration(elapsed,east,north,magnitude,angularSpeed,calibrationPose,
                                 turnRates==null?Double.NaN:turnRates[0],turnRates==null?Double.NaN:turnRates[1],
-                                turnRates==null?Double.NaN:turnRates[2],
+                                turnRates==null?Double.NaN:turnRates[2],leveledRaw,restPose,
                                 SystemClock.elapsedRealtimeNanos());
                     }
                 }
@@ -215,8 +217,9 @@ public final class LocationService extends Service {
             boolean opened = logs.start(utc,elapsed);
             if (opened) {
                 try {
-                    String version = getPackageManager().getPackageInfo(getPackageName(),0).versionName;
-                    logs.offer(new JSONObject().put("type","session_info").put("app_version",version).toString());
+                    android.content.pm.PackageInfo app = getPackageManager().getPackageInfo(getPackageName(),0);
+                    logs.offer(new JSONObject().put("type","session_info").put("app_version",app.versionName)
+                            .put("version_code",app.getLongVersionCode()).put("epu_model",InertialEpu.MODEL).toString());
                 } catch (android.content.pm.PackageManager.NameNotFoundException | org.json.JSONException ignored) { }
             }
             health.post(() -> {
@@ -463,12 +466,9 @@ public final class LocationService extends Service {
             publication.observeGpsMotion(f.elapsed,now,speed,speedAccuracy,bearing,bearingAccuracy,f.accuracy);
             if (f.accuracy<=50) profile.observeGpsMotion(speed,speedAccuracy,f.elapsed,now);
             boolean hasHeight=loc.hasAltitude() && Double.isFinite(loc.getAltitude());
-            double declination=Double.NaN;
-            try {
-                double value=new GeomagneticField((float)f.latitude,(float)f.longitude,
-                        hasHeight?(float)loc.getAltitude():0,f.timestamp).getDeclination();
-                if (Double.isFinite(value) && Math.abs(value)<=180) declination=value;
-            } catch (RuntimeException ignored) { }
+            double height=hasHeight?loc.getAltitude():0;
+            MagneticField field=fieldAt(f.latitude,f.longitude,height,f.timestamp);
+            double declination=field.declination;
             Double magneticBearing=MagneticCourse.fromTrue(bearing,declination);
             try {
                 gnssMotion=new JSONObject().put("elapsed_realtime_nanos",f.elapsed)
@@ -476,18 +476,72 @@ public final class LocationService extends Service {
                     .put("bearing_deg",finiteOrNull(bearing)).put("bearing_accuracy_deg",finiteOrNull(bearingAccuracy))
                     .put("magnetic_bearing_deg",magneticBearing==null?JSONObject.NULL:magneticBearing)
                     .put("magnetic_declination_deg",finiteOrNull(declination))
-                    .put("declination_source","android_geomagnetic_model")
+                    .put("declination_source",field.model)
                     .put("declination_altitude_assumed",!hasHeight);
             } catch (Exception ignored) { gnssMotion=null; }
             if (inertialEnabled) {
-                motion.setReference(f.latitude,f.longitude,hasHeight?loc.getAltitude():0,f.timestamp,f.elapsed,hasHeight);
-                anchored=deadReckoning.anchor(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
+                boolean ready=motion.setReference(f.latitude,f.longitude,height,f.timestamp,f.elapsed,hasHeight,
+                        declination,field.model);
+                anchored=ready && deadReckoning.anchor(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
                 if (!anchored) deadReckoning.observeReference(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
             }
         } else if (inertialEnabled) {
             deadReckoning.observeReference(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
         }
         recordFix(f,loc,anchored,now);
+    }
+    private static final class MagneticField {
+        final double declination;
+        final String model;
+        MagneticField(double degrees,double horizontal,String model) {
+            declination=horizontal>=2000 && Math.abs(degrees)<=180?degrees:Double.NaN;
+            this.model=model;
+        }
+    }
+    private static MagneticField fieldAt(double lat,double lon,double height,long utc) {
+        WorldMagneticModel.Field field=WorldMagneticModel.field(lat,lon,height,WorldMagneticModel.year(utc));
+        if (field!=null) return new MagneticField(field.declination,field.horizontal,"WMM2025");
+        try {
+            GeomagneticField system=new GeomagneticField((float)lat,(float)lon,(float)height,utc);
+            return new MagneticField(system.getDeclination(),system.getHorizontalStrength(),"android_geomagnetic_model");
+        } catch (RuntimeException error) { return new MagneticField(Double.NaN,0,"unavailable"); }
+    }
+    synchronized boolean canAlign() {
+        return running && !destroyed && inertialEnabled && !sourcePreferences.rejected("inertial")
+                && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    ==android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+    synchronized Selector.Fix referenceCandidate() {
+        return policy.referenceCandidate(SystemClock.elapsedRealtimeNanos());
+    }
+    synchronized boolean alignOnReference(double lat,double lon,Selector.Fix suggested) {
+        if (!canAlign() || !(Math.abs(lat)<=85 && Math.abs(lon)<=180)) return false;
+        long now=SystemClock.elapsedRealtimeNanos(), utc=System.currentTimeMillis();
+        if (suggested!=null && (now<suggested.elapsed || now-suggested.elapsed>120*Selector.SECOND
+                || sourcePreferences.rejected(suggested.source))) return false;
+        MagneticField field=fieldAt(lat,lon,0,utc);
+        if (!Double.isFinite(field.declination)) return false;
+        InertialBias.Calibration calibration=motion.calibration(now,field.declination);
+        InitialRestHold.Calibration rest=motion.restCalibration(now,field.declination);
+        if (!motion.setReference(lat,lon,0,utc,now,false,field.declination,field.model)) return false;
+        double accuracy=suggested==null?1000:Math.max(100,suggested.accuracy);
+        if (!deadReckoning.alignOnReference(lat,lon,accuracy,now,utc,calibration,rest)) return false;
+        lastReferenceAlignment=now;
+        policy.alignOnReference(now);
+        publication.alignOnReference();
+        gnssAltitude.clear();
+        nativeAltitude.clear();
+        profile.clearMotion();
+        gnssMotion=null;
+        if (recording && logs.isRecording()) {
+            try {
+                logs.offer(new JSONObject().put("type","align_on_ref").put("elapsed_ns",now).put("utc_ms",utc)
+                        .put("source",suggested==null?"manual":suggested.source)
+                        .put("zero_speed_assumed",true).put("bias_fitted",calibration!=null).put("rest_fitted",rest!=null)
+                        .put("declination_source",field.model).put("magnetic_declination_deg",field.declination).toString());
+            } catch (org.json.JSONException error) { logs.offer(null); }
+        }
+        return true;
     }
     private static Object finiteOrNull(double value) { return Double.isFinite(value)?value:JSONObject.NULL; }
     boolean fullTrackingEnabled() { return getSharedPreferences("native_gnss",MODE_PRIVATE).getBoolean("full_tracking",true); }
@@ -496,21 +550,35 @@ public final class LocationService extends Service {
         if (running) { gnss.stop(); gnss.start(enabled); }
     }
     synchronized void setSourcePreferences(SourcePreferences preferences) {
+        long now=SystemClock.elapsedRealtimeNanos();
+        for (int i=0;i<4;i++) {
+            String source=SourcePreferences.sourceAt(i);
+            if (!sourcePreferences.rejected(source) && preferences.rejected(source))
+                lastManualRejection.put(source,now);
+        }
         sourcePreferences=preferences;
-        policy.setSourcePreferences(preferences,SystemClock.elapsedRealtimeNanos());
+        fixedMount=SourceSettings.fixedMount(this);
+        deadReckoning.setFixedMount(fixedMount);
+        policy.setSourcePreferences(preferences,now);
         publication.setSourcePreferences(preferences);
         if (running) maintainProviders();
     }
     private JSONObject sourcePreferencesJson() throws org.json.JSONException {
         JSONObject rejected=new JSONObject();
+        JSONObject lastRejected=new JSONObject();
         for (int i=0;i<4;i++) {
             String source=SourcePreferences.sourceAt(i);
             rejected.put(source,sourcePreferences.rejected(source));
+            Long time=lastManualRejection.get(source);
+            lastRejected.put(source,time==null?JSONObject.NULL:time);
         }
-        return new JSONObject().put("preferred",sourcePreferences.preferred).put("rejected",rejected);
+        return new JSONObject().put("preferred",sourcePreferences.preferred).put("rejected",rejected)
+                .put("last_rejected_elapsed_realtime_nanos",lastRejected)
+                .put("fixed_mount",fixedMount);
     }
     synchronized void setInertialEnabled(boolean enabled) {
         getSharedPreferences("native_inertial", MODE_PRIVATE).edit().putBoolean("enabled",enabled).apply();
+        if (inertialEnabled && !enabled) lastManualRejection.put("inertial",SystemClock.elapsedRealtimeNanos());
         inertialEnabled=enabled;
         deadReckoning.invalidate(enabled?"waiting_gnss":"disabled",SystemClock.elapsedRealtimeNanos());
         if (running && (enabled || recording)) motion.start(); else motion.stop();
@@ -570,6 +638,10 @@ public final class LocationService extends Service {
                 .put("vertical_accuracy_m",height.verticalAccuracy==null?JSONObject.NULL:height.verticalAccuracy);
         long anchorTime=deadReckoning.lastAnchorNanos();
         JSONObject inertial=new JSONObject().put("enabled",inertialEnabled)
+                .put("last_reference_alignment_elapsed_realtime_nanos",lastReferenceAlignment>0
+                        ?lastReferenceAlignment:JSONObject.NULL)
+                .put("last_anchor_kind",deadReckoning.lastAnchorKind())
+                .put("reference_aligned",inertialEnabled && deadReckoning.referenceAligned())
                 .put("last_anchor_elapsed_realtime_nanos",inertialEnabled && anchorTime>0 ? anchorTime : JSONObject.NULL)
                 .put("maximum_horizon_s",JSONObject.NULL).put("time_limit_enabled",false)
                 .put("position",estimate==null?JSONObject.NULL:inertialPositionJson(estimate))
@@ -593,13 +665,16 @@ public final class LocationService extends Service {
                 .put("source",out.source)
                 .put("latitude",f!=null?out.position.latitude:p.latitude)
                 .put("longitude",f!=null?out.position.longitude:p.longitude)
-                .put("accuracy_m",f!=null?f.accuracy:p.uncertaintyMeters)
+                .put("accuracy_m",f!=null?f.accuracy:p.epuMeters)
                 .put("elapsed_realtime_nanos",out.elapsed)
                 .put("timestamp_ms",f!=null?f.timestamp:p.timestampMillis)
                 .put("is_mock",false).put("coordinate_system","WGS84");
         if (p!=null && sourcePreferences.prefers("inertial")) sample.put("manual_ins_priority",true);
         if (out.positionFilter!=null) sample.put("position_filter",out.positionFilter);
-        if (p!=null) sample.put("accuracy_kind","model_estimate").put("anchor_source","gps")
+        if (p!=null && p.referenceAlignment) sample.put("anchor_kind","align_on_ref").put("zero_speed_assumed",true)
+                .put("initial_rest_state",p.initialRestState);
+        if (p!=null) sample.put("accuracy_kind","model_estimate").put("epu_model",InertialEpu.MODEL)
+                .put("anchor_source",p.referenceAlignment?"reference":"gps")
                 .put("anchor_elapsed_realtime_nanos",p.anchorElapsed).put("prediction_age_ms",p.predictionAgeMillis)
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)
                 .put("turn_assist_deg_s",p.turnRateDegreesPerSecond).put("speed_check",p.speedCheck)
@@ -612,8 +687,12 @@ public final class LocationService extends Service {
     private JSONObject inertialPositionJson(DeadReckoning.Prediction p) throws org.json.JSONException {
         long velocityTime=deadReckoning.lastGnssVelocityNanos();
         return new JSONObject().put("latitude",p.latitude).put("longitude",p.longitude)
+                .put("anchor_source",p.referenceAlignment?"reference":"gps")
+                .put("zero_speed_assumed",p.referenceAlignment)
+                .put("initial_rest_state",p.initialRestState)
                 .put("gnss_velocity_update_ns",velocityTime>0?velocityTime:JSONObject.NULL)
-                .put("accuracy_m",p.uncertaintyMeters).put("accuracy_kind","model_estimate")
+                .put("accuracy_m",p.epuMeters).put("accuracy_kind","model_estimate")
+                .put("epu_model",InertialEpu.MODEL).put("selection_uncertainty_m",p.uncertaintyMeters)
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)
                 .put("turn_assist_deg_s",p.turnRateDegreesPerSecond).put("speed_check",p.speedCheck)
                 .put("position_aid_source",p.positionAidSource==null?JSONObject.NULL:p.positionAidSource)
@@ -630,6 +709,7 @@ public final class LocationService extends Service {
                 .put("reference_accuracy_m",d.referenceAccuracyMeters).put("prediction_age_ms",d.predictionAgeMillis);
     }
     private void serve(ServerSocket listener, AuthProtocol auth) {
+        byte[] requestBuffer=new byte[MAX_LINE];
         while (running && server == listener) {
             Socket accepted;
             try {
@@ -644,19 +724,9 @@ public final class LocationService extends Service {
                     bridgeClient = client;
                 }
                 long deadline = SystemClock.elapsedRealtime() + 2000;
-                InputStream in = client.getInputStream();
-                ByteArrayOutputStream line = new ByteArrayOutputStream();
-                int b = -1;
-                while (line.size() < MAX_LINE) {
-                    long left = deadline - SystemClock.elapsedRealtime();
-                    if (left <= 0) break;
-                    client.setSoTimeout((int)left);
-                    b = in.read();
-                    if (b == -1 || b == '\n') break;
-                    line.write(b);
-                }
-                if (b != '\n' || line.size() >= MAX_LINE) continue;
-                JSONObject request = new JSONObject(line.toString("UTF-8"));
+                String line=BridgeRequestReader.read(client,requestBuffer,deadline,SystemClock::elapsedRealtime);
+                if (line==null) continue;
+                JSONObject request = new JSONObject(line);
                 Object nonceValue = request.opt("nonce"), opValue = request.opt("operation"), macValue = request.opt("mac");
                 if (!(nonceValue instanceof String) || !(opValue instanceof String) || !(macValue instanceof String)) continue;
                 String nonce = (String)nonceValue, command = (String)opValue;

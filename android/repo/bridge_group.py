@@ -127,10 +127,14 @@ def combined_worker(info, now):
         return run_record(root / 'worker.state.json', run_id)
     active = []
     pending = []
+    failed_cleanup = False
     for directory in dirs:
         final = run_record(directory / 'final.status.json', run_id)
         if final:
             pending.append(final.get('clear_pending'))
+            # A live worker can also have a pending clear during normal sending.
+            if final.get('clear_pending') is True:
+                failed_cleanup = True
             continue
         state = run_record(directory / 'worker.state.json', run_id)
         pending.append(state.get('clear_pending') if fresh(state, now) else None)
@@ -147,7 +151,8 @@ def combined_worker(info, now):
     representative = max(live, key=priority) if live else {
         'run_id': run_id, 'state': 'reconnecting' if active else 'waiting', 'updated_monotonic': now}
     clear_pending = True if True in pending else False if all(item is False for item in pending) else None
-    return dict(representative, clear_pending=clear_pending, target_count=len(dirs), connected_count=connected)
+    return dict(representative, clear_pending=clear_pending, target_count=len(dirs),
+                connected_count=connected, failed_cleanup=failed_cleanup)
 
 
 async def finish_worker(process):

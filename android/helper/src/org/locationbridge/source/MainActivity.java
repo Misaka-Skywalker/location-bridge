@@ -238,14 +238,15 @@ public final class MainActivity extends Activity {
                 break;
             case "SETTINGS":
                 boolean paired=getSharedPreferences(PREFS,MODE_PRIVATE).contains(TOKEN);
-                String[] labels={setupText(SetupText.Key.TITLE),DashboardText.get("界面模式"),Language.tr("测试日志"),Language.tr("定位和通知权限"),Language.tr(paired?"Termux 配对信息":"与 Termux 配对"),Language.tr("系统定位设置"),SourceSettings.title(),Language.tr("GNSS 连续跟踪"),Language.tr("通过 USB 连接"),Language.tr("通过 Wi-Fi 连接"),pickerText(TargetPickerText.Key.PAIRED),setupText(SetupText.Key.PAIR_NEW),pickerText(TargetPickerText.Key.LINK_TEST),Language.tr("Termux 启动设置"),Language.tr("语言")};
-                String[] actions={"SETUP_WIZARD","DISPLAY","LOG","AUTH","PAIR","LOC","SOURCE_SETTINGS","TRACK","TERM","CONNECT_WIFI","PAIRED_DEVICES","PAIR_NEW","LINK_TEST","TERM_HELP","LANG"};
+                String[] labels={setupText(SetupText.Key.TITLE),DashboardText.get("界面模式"),Language.tr("测试日志"),Language.tr("定位和通知权限"),Language.tr(paired?"Termux 配对信息":"与 Termux 配对"),Language.tr("系统定位设置"),SourceSettings.title(),"ALIGN ON REF",Language.tr("GNSS 连续跟踪"),Language.tr("通过 USB 连接"),Language.tr("通过 Wi-Fi 连接"),pickerText(TargetPickerText.Key.PAIRED),setupText(SetupText.Key.PAIR_NEW),pickerText(TargetPickerText.Key.LINK_TEST),Language.tr("Termux 启动设置"),Language.tr("语言")};
+                String[] actions={"SETUP_WIZARD","DISPLAY","LOG","AUTH","PAIR","LOC","SOURCE_SETTINGS","ALIGN_REF","TRACK","TERM","CONNECT_WIFI","PAIRED_DEVICES","PAIR_NEW","LINK_TEST","TERM_HELP","LANG"};
                 new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this,android.R.style.Theme_Material_Dialog_Alert))
                         .setTitle(DashboardText.get("设置"))
                         .setItems(labels,(dialog,index)->runPanelAction(actions[index]))
                         .setNegativeButton(Language.tr("返回"),null).show();
                 break;
             case "SOURCE_SETTINGS": SourceSettings.show(this, this::updateStatus); break;
+            case "ALIGN_REF": ReferenceDialog.show(this,this::updateStatus); break;
             case "LOG": showFlightLog(); break;
             case "TRACK":
                 boolean tracking=getSharedPreferences("native_gnss",MODE_PRIVATE).getBoolean("full_tracking",true);
@@ -744,8 +745,8 @@ public final class MainActivity extends Activity {
                 snapshot=new JSONObject(java.util.Collections.singletonMap("running",true));
             }
         }
-        panel.render(snapshot,fineGranted(),enabled,bridge);
-        if(failed) panel.fault(Language.tr("定位状态读取失败，请停止定位后重新启动"));
+        panel.render(snapshot,fineGranted(),enabled,bridge,
+                failed?Language.tr("定位状态读取失败，请停止定位后重新启动"):null);
     }
     @Override protected void onResume() {
         super.onResume(); resumed=true;

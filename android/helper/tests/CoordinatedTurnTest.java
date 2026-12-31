@@ -80,6 +80,7 @@ public final class CoordinatedTurnTest {
             DeadReckoning.Prediction measured=arc(rate,SPEED*rate,0);
             near(measured.turnRateDegreesPerSecond,0,0,"do not count observed centripetal acceleration twice");
             check(p.uncertaintyMeters>measured.uncertaintyMeters,"inferred turn adds uncertainty");
+            check(p.epuMeters>measured.epuMeters && p.epuMeters==late.epuMeters,"turn EPU survives delayed replay");
             arc(rate,Math.copySign(.25,rate),0); // Residual lateral signal also must not be added twice.
         }
     }
@@ -193,7 +194,105 @@ public final class CoordinatedTurnTest {
         near(ins.observeEstimate(t).turnRateDegreesPerSecond,0,0,"new session cannot reuse old evidence");
     }
 
+    private static void consistentTrackRate() {
+        for(int sign:new int[]{-1,1}) {
+            DeadReckoning ins=new DeadReckoning();
+            long end=START+10*Selector.SECOND;
+            double rate=Math.toRadians(.65*sign),tilt=100*Math.abs(rate)/9.80665;
+            for (int i=0;i<=200;i++) {
+                long t=START+i*STEP;
+                if(i>0) frame(ins,t,rate/Math.hypot(1,tilt),Math.abs(rate)*tilt/Math.hypot(1,tilt),
+                        rate*(i-100)*.05,0,0);
+                if (i<=100 && i%20==0) {
+                    Selector.Fix gps=new Selector.Fix("gps",0,0,5,t,false,1_800_000_000_000L,t);
+                    check(ins.anchor(gps,100,.2,(360+sign*(i-100)*.04)%360,.1,t),"recent heading calibration");
+                }
+            }
+            double course=sign*Math.IEEEremainder(ins.estimate(end).bearingDegrees,360);
+            check(course>3.5 && course<=4,"blend a supported gyro scale difference, got "+course);
+        }
+    }
+
+    private static void longOutageBankCheck() {
+        for (int sign:new int[]{-1,1}) for (int side:new int[]{-1,1}) {
+            DeadReckoning ins=new DeadReckoning();
+            anchor(ins,START,START,SPEED);
+            for (int i=1;i<=800;i++) {
+                long now=START+i*STEP;
+                if (i<=610) frame(ins,now,0,0,0,0,0);
+                else frame(ins,now,sign*RATE,.35*RATE*side,0,0,0);
+                if (i==700) check(sign*ins.estimate(now).turnRateDegreesPerSecond>0,
+                        "brief disagreement is not a reason to lose the turn");
+            }
+            DeadReckoning.Prediction last=ins.estimate(START+40*Selector.SECOND);
+            check(last!=null && last.elapsed==START+40*Selector.SECOND,"continuous output through conflict");
+            if (side<0) check(last.turnRateDegreesPerSecond==0,"persistent opposition cannot keep rotating INS");
+            else check(sign*last.turnRateDegreesPerSecond>0,"consistent turns continue during a long outage");
+            long aligned=START+40*Selector.SECOND;
+            anchor(ins,aligned,aligned,SPEED);
+            frame(ins,aligned+STEP,sign*RATE,-.35*RATE,0,0,0);
+            check(sign*ins.estimate(aligned+STEP).turnRateDegreesPerSecond>0,"a new anchor clears the veto");
+        }
+    }
+
+    private static void bankEvidenceSurvivesBriefNoise() {
+        DeadReckoning ins=new DeadReckoning();
+        anchor(ins,START,START,SPEED);
+        for(int i=1;i<=770;i++) {
+            long t=START+i*STEP;
+            double side=i>=709 && i<717 ? 1 : -1;
+            if(i<=610) frame(ins,t,0,0,0,0,0);
+            else frame(ins,t,RATE,side*.35*RATE,0,0,0);
+        }
+        check(ins.estimate(START+770*STEP).turnRateDegreesPerSecond==0,
+                "one short counterexample must not undo a prolonged bank conflict");
+    }
+
+    private static void handlingRecovery() {
+        CoordinatedTurn turns=new CoordinatedTurn();
+        for (int sign:new int[]{-1,1}) {
+            turns.reset();
+            double yaw=sign*Math.toRadians(.6), tilt=SPEED*yaw*yaw/9.80665;
+            long t=START;
+            turns.observe(t,2.5,0,0,0,2.5);
+            CoordinatedTurn.Evidence e=null;
+            for (int i=0;i<100;i++) e=turns.observe(t+=STEP,yaw,tilt,0,0,Math.hypot(yaw,tilt));
+            check(e!=null && e.rateAt(SPEED,0,0,false)==0,"a handset twist must not seed a shallow turn");
+            check(e.rateAt(SPEED,0,0,true)*sign>0,"fresh GPS still supports the maneuver");
+            for (int i=0;i<70;i++) turns.observe(t+=STEP,0,0,0,0,0);
+            for (int i=0;i<100;i++) e=turns.observe(t+=STEP,yaw,tilt,0,0,Math.hypot(yaw,tilt));
+            check(e!=null && e.rateAt(SPEED,0,0,false)*sign>0,"settled mount permits another turn");
+            turns.observe(t+=STEP,2.5,0,0,0,2.5);
+            for (int i=0;i<620;i++) e=turns.observe(t+=STEP,yaw,tilt,0,0,Math.hypot(yaw,tilt));
+            check(e!=null && e.rateAt(SPEED,0,0,false)*sign>0,"handling guard expires without quiet");
+        }
+    }
+
+    private static void requireRecoveryFromBankConflict() {
+        double slow=Math.toRadians(.3), clear=Math.toRadians(.65);
+        check(!new CoordinatedTurn.Evidence(slow,0,0,slow,0,0,false).resolvedBank(200),
+                "shallow turn cannot extend a conflict on gyro noise alone");
+        check(new CoordinatedTurn.Evidence(clear,0,0,clear,0,0,false).resolvedBank(200),
+                "coherent bank can sustain a veto");
+        DeadReckoning ins=new DeadReckoning();
+        anchor(ins,START,START,SPEED);
+        for(int i=1;i<=900;i++) {
+            long now=START+i*STEP;
+            if (i<=620) frame(ins,now,0,0,0,0,0);
+            else frame(ins,now,RATE,(i<=800?-.35:.35)*RATE,0,0,0);
+            if (i==812) check(ins.estimate(now).turnRateDegreesPerSecond==0,
+                    "one brief rebound cannot restart a vetoed turn");
+        }
+        check(ins.estimate(START+900*STEP).turnRateDegreesPerSecond>0,
+                "sustained matching bank restores turn assistance");
+    }
+
     public static void main(String[] args) {
+        requireRecoveryFromBankConflict();
+        handlingRecovery();
+        bankEvidenceSurvivesBriefNoise();
+        longOutageBankCheck();
+        consistentTrackRate();
         projection();
         turnsAndReplay();
         shallowBank();

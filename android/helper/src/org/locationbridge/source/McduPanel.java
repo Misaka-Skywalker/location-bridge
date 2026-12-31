@@ -30,12 +30,12 @@ final class McduPanel extends DashboardPanel {
     private final TextView posLight, insLight, linkLight, logLight, fixLight;
     private final LinearLayout display;
     private int selectedRow=-1;
-    private String standby="";
+    private String linkStatus="",failure;
     private final boolean paired;
     // Retained only by the live activity, never written into preferences, logs or saved state.
     static final class Memory {
         final McduNavigation navigation=new McduNavigation();
-        String entry="";
+        final McduScratchpad pad=new McduScratchpad();
         int brightness=4;
     }
     private Memory memory=new Memory();
@@ -236,11 +236,13 @@ final class McduPanel extends DashboardPanel {
                 return;
             case "RETURN":showPage(memory.navigation.back());return;
             case "STD":actions.run("MODE");return;
-            default:write(McduFormat.edit(memory.entry,key));
+            default:
+                if(!memory.pad.input(key,selectedRow>=0)) selectedRow=-1;
+                refreshScratch();
         }
     }
     private void write(String value) {
-        memory.entry=value;
+        memory.pad.write(value);
         selectedRow=-1;
         refreshScratch();
     }
@@ -249,14 +251,8 @@ final class McduPanel extends DashboardPanel {
         pairNote.setText(status);
         pairNote.setVisibility(status.isEmpty() || status.equals(Language.tr("尚未配对"))?GONE:VISIBLE);
     }
-    @Override void fault(String status) {
-        message.setTextColor(AMBER);
-        message.setText(status);
-        standby="CHECK STATUS";
-        refreshScratch();
-        light(posLight,false,GREEN);
-    }
-    @Override void render(JSONObject snapshot,boolean permission,boolean enabled,JSONObject report) {
+    @Override void render(JSONObject snapshot,boolean permission,boolean enabled,JSONObject report,String failure) {
+        this.failure=failure;
         this.snapshot=snapshot;
         this.permission=permission;
         this.enabled=enabled;
@@ -275,20 +271,26 @@ final class McduPanel extends DashboardPanel {
         boolean running=snapshot!=null && snapshot.optBoolean("running") && permission;
         boolean fix=running && obj(snapshot,"sample")!=null;
         boolean prediction=fix && "inertial".equals(str(obj(snapshot,"sample"),"source",""));
-        light(posLight,running,fix&&!prediction?GREEN:AMBER);
+        light(posLight,running && failure==null,fix&&!prediction?GREEN:AMBER);
         light(insLight,enabled,prediction?AMBER:CYAN);
         light(fixLight,fix && "gps".equals(str(obj(snapshot,"sample"),"source","")),GREEN);
-        message.setText(note);
-        message.setTextColor(fix&&!prediction && page!=Page.INS && page!=Page.RX?WHITE:AMBER);
+        message.setText(failure==null?note:failure);
+        message.setTextColor(failure==null && fix&&!prediction && page!=Page.INS && page!=Page.RX?WHITE:AMBER);
         boolean cleanup=cleanupWarning(report);
         boolean fresh=report!=null && report.optBoolean("fresh");
-        standby=cleanup?"CHECK TERMUX":!paired?"SETUP REQUIRED":!permission?"POSITION AUTH REQUIRED"
+        String standby=cleanup?"CHECK TERMUX":!paired?"SETUP REQUIRED":!permission?"POSITION AUTH REQUIRED"
                 :!running?"POS NOT RUNNING":!fix?"WAITING FOR POSITION":prediction?"INS IN USE":"";
-        if(!cleanup && fresh && "error".equals(str(report,"phase",""))) standby="CHECK LINK";
+        boolean linkError=fresh && "error".equals(str(report,"phase",""));
+        if(!cleanup && linkError) standby="CHECK LINK";
         if(showingCommand()) standby="CHECK LINK STATUS";
+        if(failure!=null) standby="CHECK STATUS";
+        String event=showingCommand()?Long.toString(commandTime()):cleanup||linkError
+                ?str(report,"run_id","")+"/"+str(report,"issue",""):"";
+        memory.pad.update(standby,failure!=null?"":event,cleanup || failure!=null);
+        linkStatus="";
         if(standby.isEmpty() && fresh && report.optBoolean("connected")){
             int total=report.optInt("target_count",1);
-            standby="LINK "+report.optInt("connected_count",1)+"/"+total+"   "+str(report,"transport","").toUpperCase(java.util.Locale.ROOT);
+            linkStatus="LINK "+report.optInt("connected_count",1)+"/"+total+"   "+str(report,"transport","").toUpperCase(java.util.Locale.ROOT);
         }
         refreshScratch();
     }
@@ -300,18 +302,17 @@ final class McduPanel extends DashboardPanel {
                 cells[i].box.setForeground(focus?new android.graphics.drawable.ColorDrawable(0x3362e9ff):null);
             }
         }
-        String line=standby;
-        int color=standby.startsWith("LINK")?WHITE:AMBER;
-        boolean priority=cleanupWarning(report) || "CHECK STATUS".equals(standby);
-        if(!priority && selectedRow>=0){
+        String line=memory.pad.alert(selectedRow>=0);
+        int color=AMBER;
+        if(line.isEmpty() && selectedRow>=0){
             Cell l=cells[selectedRow*2],r=cells[selectedRow*2+1];
             line=l.name+"   "+r.name;
             int columns=0;
             for(int i=0;i<line.length();i++) columns+=line.charAt(i)>=0x2e80?2:1;
             if(columns>McduFormat.WIDTH) line=l.legend()+"  "+r.legend();
             color=CYAN;
-        }else if(!priority && !memory.entry.isEmpty()){
-            line=memory.entry;
+        }else if(line.isEmpty()){
+            line=memory.pad.entry().isEmpty()?linkStatus:memory.pad.entry();
             color=WHITE;
         }
         scratch.setTextColor(color);

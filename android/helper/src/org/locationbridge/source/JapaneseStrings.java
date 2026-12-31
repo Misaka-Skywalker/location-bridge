@@ -153,7 +153,7 @@ final class JapaneseStrings {
         strings.put("已结束", "終了");
         strings.put("连接异常", "接続エラー");
         strings.put("状态未知", "状態不明");
-        strings.put("尚未确认模拟位置已清除，请在 Termux 中查看", "模擬位置の消去は未確認です。Termux で確認してください");
+        strings.put("请在 Termux 核对模拟位置清除结果", "Termux で模擬位置の消去結果を確認してください。");
         strings.put("请在手机弹窗中允许访问 USB 设备", "端末のポップアップで USB デバイスへのアクセスを許可してください");
         strings.put("请检查数据线，并在手机上启用 OTG", "ケーブルを確認し、端末で OTG を有効にしてください");
         strings.put("正在检查并纠正 USB 主机角色", "USB ホスト役割を確認・修正中");

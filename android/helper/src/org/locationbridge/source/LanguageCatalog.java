@@ -166,7 +166,7 @@ final class LanguageCatalog {
         EN.put("已结束", "Ended");
         EN.put("连接异常", "Connection error");
         EN.put("状态未知", "Status unknown");
-        EN.put("尚未确认模拟位置已清除，请在 Termux 中查看", "Clearing simulated location is not confirmed yet. Check Termux.");
+        EN.put("请在 Termux 核对模拟位置清除结果", "Check simulated location cleanup in Termux.");
         EN.put("请在手机弹窗中允许访问 USB 设备", "Allow USB device access in the prompt on your phone.");
         EN.put("请检查数据线，并在手机上启用 OTG", "Check the USB cable and enable OTG on your phone.");
         EN.put("正在检查并纠正 USB 主机角色", "Checking and adjusting USB host role…");

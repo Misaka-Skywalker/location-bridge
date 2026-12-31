@@ -6,11 +6,11 @@
 
 Location Bridge sends an Android phone’s location to an iPad or iPhone through Apple’s developer location simulation service. The Android app collects and displays location and motion data. A Termux worker uses `pymobiledevice3` to send the selected position over USB or Wi-Fi.
 
-**For research and testing only. Do not rely on it for safety-critical decisions.** Simulated location can affect other apps on the target. After you disconnect, check that normal location has returned, especially if the connection dropped during cleanup.
+After disconnecting, check that the target has returned to its normal location, especially if the connection dropped during cleanup.
 
 ## Install and connect
 
-The download below points to the latest stable release. The [1.1.2-test pre-release](https://github.com/Misaka-Skywalker/location-bridge/releases/tag/v1.1.2-test) adds low-speed filtering and experimental coordinated-turn detection. [Read the limits before testing](docs/public/adaptive-core.md).
+Version 1.1.3 (build 41) adds offline magnetic variation, manual reference alignment and fixed-mount assistance. The download link points to the latest published release. After upgrading the APK, update the Termux components in the final **Settings → Setup** step.
 
 Use an ARM64 phone running Android 12 or later and an iPad or iPhone for testing.
 
@@ -21,17 +21,23 @@ Use an ARM64 phone running Android 12 or later and an iPad or iPhone for testing
 
 To send to several paired devices, select them together over Wi-Fi. You can disconnect devices individually.
 
-Disconnect before upgrading the helper. Update the Termux components in the final step of **Settings → Setup** before reconnecting. See [setup and troubleshooting](docs/public/app-launch.md) for pairing recovery after reinstalling Termux.
+Disconnect before upgrading the helper and reconnect after updating the Termux components. See [setup and troubleshooting](docs/public/app-launch.md) for pairing recovery after reinstalling Termux.
 
 ## Switch dashboards
 
-The app starts in **Standard** mode. Tap **Pro** at the top right to open the instrument panel. Press **STD** to return, or use **Settings → Display mode**. The app remembers your choice and changes its launcher icon. Pro keeps the navigation display icon from 1.0. Switching dashboards leaves location, logging and bridge sessions running. [Instrument controls and terminology](docs/public/display-terms.md)
+The app starts in **Standard** mode. Tap **Pro** at the top right to open the instrument panel. Press **STD** to return. You can also use **Settings → Display mode**. The app remembers your choice, and switching dashboards leaves location, logging and bridge sessions running. On the Pro scratchpad, press **CLR** to dismiss an amber message and reveal your previous entry. When editing text, tap **CLR** to delete one character or hold it to clear the line. [Instrument controls and terminology](docs/public/display-terms.md)
 
-## Compatibility and limits
+## Align without GNSS
 
-- Fixed points and simulated tracks have been observed on an iPad over USB and Wi-Fi. The tested USB path runs without a LAN. An upgrade to 0.8.0 on Android preserved the paired-device directory and displayed the link-test confirmation. On an ARM64 phone running Android 16, the signed 1.0.0 helper was installed over 0.8.5 and the instrument panel opened successfully. Fresh installs, simultaneous delivery to physical devices and an iPhone receiving the simulated location still need end-to-end testing. Continuous real-world movement, long sessions and lock-screen operation remain unverified.
-- The simulation service receives **latitude and longitude only**. Altitude, accuracy and motion readings are available in the helper as display data or metadata. The Bluetooth receiver can also supply a location input when the phone has no usable fix. In test build 1.1.2-test.5, open **Settings → Location source** to prefer GNSS in weak reception or reject NETWORK. Tap **OK** to save. [Source selection, inertial fallback and display terms](docs/public/adaptive-core.md) · [Instrument labels](docs/public/display-terms.md)
-- Choose from English, Simplified Chinese, Japanese, Korean, Russian and Spanish in **Settings → Language**. The app saves your choice and applies it while the service runs.
+Start location tracking and enable INS. Keep the phone still for three seconds. Open **INS → ALIGN ON REF** or **Settings → ALIGN ON REF**. Check the suggested reference position or enter WGS84 decimal degrees, then press **ALIGN ON REF**. This sets ground speed to zero once. Motion measurements then drive the estimate. Aligning while moving introduces an initial speed error. **Settings → Location source → Fixed-mount assistance** is on by default. Turn it off when holding the phone. [Operating conditions and drift](docs/public/adaptive-core.md)
+
+## Location and display
+
+The bridge sends latitude and longitude to the target. Altitude, accuracy and motion readings remain available in the helper as display data or metadata. When the phone has no usable fix, an eligible Bluetooth receiver can provide a location.
+
+**INS EPU** shows the estimated uncertainty of the current position. When GNSS returns, **LAST POS Δ** shows the position difference before correction. In **Settings → Location source**, you can prefer GNSS or reject NETWORK and tap **OK** to save. [Source selection and inertial fallback](docs/public/adaptive-core.md)
+
+Choose English, Simplified Chinese, Japanese, Korean, Russian or Spanish in **Settings → Language**. The app saves the selection while the service runs.
 
 ## Development
 

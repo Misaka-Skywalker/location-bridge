@@ -122,6 +122,9 @@ class SupervisorUsbTests(unittest.IsolatedAsyncioTestCase):
                 return 0, b'', b''
             async def helper(*args, operation='prepare', **kwargs):
                 calls.append(('helper', operation))
+                if isinstance(helper_result, InterruptedError):
+                    service.bridge_group.request_stop(session, info['run_id'])
+                    raise helper_result
                 return helper_result
             # Stop immediately before launching an actual daemon/worker.
             async def launch(*args, **kwargs):
@@ -142,6 +145,12 @@ class SupervisorUsbTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(c[:2] == ('termux-usb','-l') for c in calls), 2)
         self.assertIn(('helper','prepare'), calls)
         self.assertIn(('launch',), calls)
+
+    async def test_stop_during_usb_role_check_is_not_a_role_failure(self):
+        calls, marker = await self.run_case([[]], InterruptedError('已停止'))
+        self.assertIn(('helper', 'prepare'), calls)
+        self.assertNotIn(('launch',), calls)
+        self.assertEqual((marker['phase'], marker['issue']), ('stopped', 'none'))
 
     async def test_permission_failure_never_launches_worker(self):
         calls, marker = await self.run_case([[]], {'result':'permission_required','data_role':'device'})

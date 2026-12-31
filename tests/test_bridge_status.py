@@ -10,6 +10,26 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'android/repo'))
 import bridge_status as bs
 
 class BridgeStatusTests(unittest.TestCase):
+    def test_partial_stop_distinguishes_failed_cleanup_from_live_delivery(self):
+        import tempfile
+        import bridge_group as group
+        with tempfile.TemporaryDirectory() as root:
+            info = dict(mode='fusion', run_id='run', transport='wifi', session_dir=root, udids=['a', 'b'])
+            a, b = group.target_sessions(info).values()
+            a.mkdir()
+            b.mkdir()
+            group.atomic_json(b / 'worker.state.json', dict(run_id='run', connected=True,
+                              state='running', updated_monotonic=100, clear_pending=True))
+            for pending in (False, True):
+                group.atomic_json(a / 'final.status.json', dict(run_id='run', clear_pending=pending,
+                                  phase='error' if pending else 'stopped',
+                                  issue='clear_unconfirmed' if pending else 'none'))
+                view = bs.make_status(info, group.combined_worker(info, 100), None,
+                                      phase='connecting', issue='none', now=100, utc_ms=1000)
+                self.assertEqual((view['phase'], view['connected_count']), ('connected', 1))
+                self.assertEqual(view['issue'], 'clear_unconfirmed' if pending else 'none')
+                self.assertNotIn('failed_cleanup', view)
+
     def test_fix_age_tracks_only_the_last_successful_send(self):
         info = {'run_id': 'current', 'mode': 'fusion', 'transport': 'wifi'}
         worker = dict(run_id='current', updated_monotonic=100, connected=True, state='running',

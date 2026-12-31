@@ -15,6 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from bridge_group import clear_pending, target_key, write_clear_pending
+from bridge_fusion import valid_inertial_anchor
 from bridge_targets import canonical_udid, guest_target_id
 
 MAX_AGE = 10.0
@@ -35,8 +36,12 @@ def validate_fix(data, run_id, mode, now):
     if not isinstance(data, dict) or data.get('run_id') != run_id or data.get('source') not in sources.get(mode, ()):
         return None
     sequence = data.get('sequence')
-    if type(sequence) is not int or sequence < 0:
+    if type(sequence) is not int or sequence < 0 or data.get('unavailable') is not None:
         return None
+    if 'revoked_through' in data:
+        revoked = data['revoked_through']
+        if type(revoked) is not int or not 0 <= revoked < sequence:
+            return None
     fields = ('latitude', 'longitude', 'received_monotonic', 'age_at_receive_ms')
     values = [data.get(key) for key in fields]
     if any(type(x) not in (int, float) or not math.isfinite(x) for x in values):
@@ -59,10 +64,10 @@ def validate_fix(data, run_id, mode, now):
         anchor = data.get('anchor_elapsed_realtime_nanos')
         sample = data.get('elapsed_realtime_nanos')
         predicted = data.get('prediction_age_ms')
-        if (data.get('accuracy_kind') != 'model_estimate' or data.get('anchor_source') != 'gps'
+        if (data.get('accuracy_kind') != 'model_estimate' or not valid_inertial_anchor(data)
                 or type(anchor) is not int or type(sample) is not int or anchor <= 0 or sample <= anchor
                 or type(predicted) not in (int, float) or not math.isfinite(predicted)
-                or not predicted > (0 if data.get('manual_ins_priority') is True else 1500)
+                or not predicted > (0 if data['anchor_source'] == 'reference' or data.get('manual_ins_priority') is True else 1500)
                 or not math.isclose(predicted, (sample-anchor)/1e6, rel_tol=0, abs_tol=1e-6)):
             return None
         if (sample / 1e9 > received or now - sample / 1e9 > .5
@@ -102,13 +107,14 @@ def supervisor_active(lease):
     return False
 
 
-def atomic_json(path, data):
+def atomic_json(path, data, *, durable=True):
     fd, temp = tempfile.mkstemp(prefix='.worker-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(data, f, separators=(',', ':'))
             f.flush()
-            os.fsync(f.fileno())
+            if durable:
+                os.fsync(f.fileno())
         os.replace(temp, path)
     finally:
         try:
@@ -118,22 +124,32 @@ def atomic_json(path, data):
 
 
 class Status:
+    # These can be superseded by the next receipt. Connection, source, error,
+    # cleanup and link-test changes are committed immediately.
+    TELEMETRY = frozenset(('last_sequence', 'last_sample_monotonic', 'last_accuracy_m',
+                           'last_prediction_age_ms'))
+
     def __init__(self, directory, run_id, pending=True):
         self.path = directory / 'worker.state.json'
         self.data = dict(run_id=run_id, state='waiting', updated_monotonic=0, connected=False,
                          last_sequence=None, last_source=None, last_accuracy_m=None, last_accuracy_kind=None,
                          last_prediction_age_ms=None, last_sample_monotonic=None, clear_pending=pending, last_error=None)
         self._last_write = float('-inf')
+        self._dirty = False
         self.write()
 
     def write(self, **changes):
-        changed = any(self.data.get(key) != value for key, value in changes.items())
+        changed = {key for key, value in changes.items() if self.data.get(key) != value}
+        urgent = self._last_write == float('-inf') or not changed.issubset(self.TELEMETRY)
+        self._dirty |= bool(changed)
         self.data.update(changes)
         now = elapsed_time()
-        if changed or now - self._last_write >= 1.0:
+        interval = .2 if self._dirty else 1.0
+        if urgent or now - self._last_write >= interval:
             self.data['updated_monotonic'] = now
-            atomic_json(self.path, self.data)
+            atomic_json(self.path, self.data, durable=urgent)
             self._last_write = now
+            self._dirty = False
 
 
 async def bounded(coro, timeout=10):
@@ -205,14 +221,28 @@ async def work_session(args, status, stop, stopping):
     class StopRequested(Exception):
         pass
 
-    async def interruptible(coro, timeout):
+    class FixRevoked(Exception):
+        pass
+
+    def check_delivery(sequence):
+        # Normal updates need not cancel an earlier send. A withdrawal between
+        # updates must still be observed if a newer fix has replaced it.
+        _, current = read_fix(fix_file)
+        if (validate_fix(current, args.run_id, args.mode, elapsed_time()) is None
+                or current['sequence'] < sequence or current.get('revoked_through', -1) >= sequence):
+            raise FixRevoked()
+
+    async def interruptible(coro, timeout, *, delivery=None):
         task = asyncio.create_task(coro)
         deadline = loop.time() + timeout
         try:
             while True:
                 if stopping():
                     raise StopRequested()
-                done, _ = await asyncio.wait({task}, timeout=min(0.25, max(0, deadline - loop.time())))
+                if delivery is not None:
+                    check_delivery(delivery)
+                interval = .1 if delivery is not None else .25
+                done, _ = await asyncio.wait({task}, timeout=min(interval, max(0, deadline - loop.time())))
                 if task in done:
                     return await task
                 if loop.time() >= deadline:
@@ -348,7 +378,15 @@ async def work_session(args, status, stop, stopping):
                                 status.write(state='stale')
                                 await clear()
                             else:
-                                await interruptible(location.set(lat, lon), set_timeout)
+                                try:
+                                    await interruptible(location.set(lat, lon), set_timeout, delivery=seq)
+                                    check_delivery(seq)
+                                except FixRevoked:
+                                    # Cancellation alone cannot guarantee the device did not
+                                    # receive the set. Do not publish a receipt for this point.
+                                    status.write(state='stale')
+                                    await clear()
+                                    continue
                                 applied_sequence = seq
                                 expired = elapsed_time() >= expires
                                 connected = transport_open()

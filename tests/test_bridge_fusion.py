@@ -25,6 +25,60 @@ def snapshot():
                       'elapsed_realtime_nanos':118_000_000_000,'timestamp_ms':123456,'is_mock':False,'coordinate_system':'WGS84'}}
 
 class ValidationTests(unittest.TestCase):
+    def test_reference_alignment_remains_distinct_from_gps_end_to_end(self):
+        from bridge_worker import validate_fix
+        value=snapshot()
+        sample=dict(value['sample'],source='inertial',elapsed_realtime_nanos=120_000_000_000,
+                    anchor_elapsed_realtime_nanos=117_000_000_000,prediction_age_ms=3000,
+                    accuracy_kind='model_estimate',accuracy_m=140,anchor_source='reference',
+                    anchor_kind='align_on_ref',zero_speed_assumed=True)
+        fix,_=fusion.parse_snapshot(dict(value,sample=sample),'run',4,120.1,.01)
+        self.assertEqual(fix.get('anchor_source'),'reference')
+        self.assertEqual(fix.get('anchor_kind'),'align_on_ref')
+        self.assertIs(fix.get('zero_speed_assumed'),True)
+        self.assertEqual(validate_fix(fix,'run','fusion',120.2),(4,30.1,104.2))
+        self.assertIsNone(validate_fix(fix,'run','fusion',120.51))
+        for change in ({'anchor_source':'gps'},{'anchor_source':'fused'},
+                       {'anchor_kind':None},{'zero_speed_assumed':1},{'zero_speed_assumed':False}):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    fusion.validate_snapshot(dict(value,sample=dict(sample,**change)))
+                self.assertIsNone(validate_fix(dict(fix,**change),'run','fusion',120.2))
+
+    def test_reference_alignment_boundaries_and_gps_compatibility(self):
+        value = snapshot()
+        sample = dict(value['sample'], source='inertial', elapsed_realtime_nanos=120_000_000_000,
+                      anchor_elapsed_realtime_nanos=119_999_000_000, prediction_age_ms=1,
+                      accuracy_kind='model_estimate', anchor_source='reference',
+                      anchor_kind='align_on_ref', zero_speed_assumed=True, manual_ins_priority=True)
+        fix, _ = fusion.parse_snapshot(dict(value, sample=sample), 'run', 4, 120.1, .01)
+        self.assertEqual(fix['anchor_kind'], 'align_on_ref')
+        self.assertIs(fix['manual_ins_priority'], True)
+        automatic = sample.copy()
+        del automatic['manual_ins_priority']
+        delivered, _ = fusion.parse_snapshot(dict(value, sample=automatic), 'run', 4, 120.1, .01)
+        self.assertEqual(delivered['anchor_source'], 'reference')
+        for change in ({'prediction_age_ms': 2},
+                       {'accuracy_kind': 'measurement'}, {'anchor_kind': 'gps'},
+                       {'zero_speed_assumed': None}, {'anchor_source': 'gps'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                fusion.validate_snapshot(dict(value, sample=dict(sample, **change)))
+        for key in ('anchor_kind', 'zero_speed_assumed'):
+            missing = dict(sample)
+            del missing[key]
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                fusion.validate_snapshot(dict(value, sample=missing))
+        self.assertEqual(fusion.parse_snapshot(dict(value, sample=sample), 'run', 4, 120.51, .01), (None, None))
+        gps = dict(sample, anchor_source='gps')
+        del gps['anchor_kind'], gps['zero_speed_assumed']
+        gps_fix, _ = fusion.parse_snapshot(dict(value, sample=gps), 'run', 4, 120.1, .01)
+        self.assertNotIn('anchor_kind', gps_fix)
+        self.assertNotIn('zero_speed_assumed', gps_fix)
+        for key, flag in (('anchor_kind', 'align_on_ref'), ('zero_speed_assumed', True),
+                          ('anchor_kind', None), ('zero_speed_assumed', False)):
+            with self.subTest(key=key, flag=flag), self.assertRaises(ValueError):
+                fusion.validate_snapshot(dict(value, sample=dict(gps, **{key: flag})))
+
     def test_forwards_smoothed_sample_with_original_quality(self):
         value = snapshot()
         value['native_sample'] = value['sample'].copy()

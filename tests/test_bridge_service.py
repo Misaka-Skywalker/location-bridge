@@ -947,6 +947,33 @@ class FusionCollectorIntegration(unittest.IsolatedAsyncioTestCase):
                 await task
 
 class FusionRevocationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unchanged_collector_metadata_has_a_bounded_heartbeat(self):
+        import asyncio
+        with tempfile.TemporaryDirectory() as d:
+            class Client:
+                calls=0
+                def request_snapshot(self,key):
+                    self.calls+=1
+                    return {'running':True,'session_id':'s','sample':None,'providers':{
+                        'gps':{'enabled':self.calls<3}}}
+                def parse_snapshot(self,*args):
+                    return None,None
+            client=Client()
+            times=[0,.1,.2,.4,1.3]
+            writes=[]
+            def save(path,data):
+                if path.name=='collector.status.json':
+                    writes.append((client.calls,data['providers']['gps']['enabled']))
+            class Ticks:
+                def is_set(self):
+                    return client.calls>=5
+                async def wait(self):
+                    raise asyncio.TimeoutError
+            with mock.patch.object(service,'atomic_json',save), \
+                    mock.patch.object(service,'elapsed_time',side_effect=lambda:times[min(client.calls,4)]):
+                await service.collect_fusion(Path(d),'run',Ticks(),'key',client)
+            self.assertEqual(writes,[(1,True),(3,False),(5,False)])
+
     async def test_invalid_response_revokes_and_old_token_does_not_restore(self):
         import asyncio
         class Client:
@@ -986,7 +1013,9 @@ class FusionRevocationTests(unittest.IsolatedAsyncioTestCase):
                 await wait_count(client,3)
                 self.assertEqual(json.loads((path/'fix.json').read_text()),revoked)
                 await wait_count(client,4)
-                self.assertEqual(json.loads((path/'fix.json').read_text())['sequence'],2)
+                replacement = json.loads((path/'fix.json').read_text())
+                self.assertEqual(replacement['sequence'],2)
+                self.assertEqual(replacement.get('revoked_through'),1)
             finally:
                 done.set(); await task
 

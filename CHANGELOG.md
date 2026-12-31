@@ -2,6 +2,28 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 1.1.3
+
+- Build 41 improves tracking through long GNSS outages. After a large phone rotation, the helper rechecks shallow turns. At lower sample rates, strong sustained turns can survive a single missing gyro pairing.
+- **INS EPU** now accounts for alignment accuracy, motion and sensor quality at each sample. During initial rest it distinguishes vibration from persistent weak acceleration. Source selection and GPS recovery retain their previous checks.
+- On the Pro scratchpad, press **CLR** to dismiss an amber message and reveal your previous entry. When editing text, tap **CLR** to delete one character or hold it to clear the line.
+
+- Build 40 checks for initial rest after manual alignment even if the phone omits heading accuracy. It replays a short acceleration buffer on departure and never rearms at constant speed. A direction check limits erroneous turn assistance during long outages.
+- Re-alignment and manual exclusions withdraw in-flight positions even with immediate replacements. Routine updates are coalesced while stop, cleanup and error changes still persist immediately.
+- Without GNSS, use **INS → ALIGN ON REF** or **Settings → ALIGN ON REF** to confirm a reference or enter WGS84 decimal degrees. Align while stationary. The initial ground speed is assumed to be zero. Offline magnetic variation uses WMM2025.
+- **Settings → Location source → Fixed-mount assistance** is enabled by default. It improves response to acceleration, braking and turns. Turn it off for handheld use because phone rotation can mimic a turn.
+- Improves handover from intermittent weak GPS and the transition back to GNSS. Pending stationary jumps cannot change alignment. Repeated remote standby fixes must pass the GNSS travel bound. Large errors can still accumulate during prolonged outages.
+- Handles in-flight withdrawals, reports unconfirmed cleanup for individual receivers and distinguishes cancellation from USB role failures.
+
+Disconnect before upgrading. After installing the APK, update Termux components in the final **Settings → Setup** step before reconnecting.
+
+## 1.1.2-test.6 (local test build)
+
+- At high speed, INS can take over two to three seconds after weak GPS updates stop if the tracks and velocities agree. On GPS recovery, the helper compares positions at the same sample time and can remove a limited offset over three seconds. Large corrections remain possible after long outages. [Conditions and limitations](docs/public/adaptive-core.md)
+- Large jumps at rest require confirmation before INS alignment. Repeated distant network or fused fixes cannot override the remaining GNSS travel bound.
+- A withdrawal during transmission triggers cleanup without a successful send receipt. The dashboard reports unconfirmed cleanup for a stopped receiver while others continue sending. Cancelling a USB role check no longer reports a role failure.
+- Disconnect before upgrading. After installing the APK, update the Termux components in the final step of **Settings → Setup** before reconnecting.
+
 ## 1.1.2-test.5 (unreleased)
 
 - Automatic selection favors GNSS, then usable INS. Android fused and network locations serve as fallbacks when both are unavailable. The helper excludes conflicting aids from publication and calibration and requires repeated GNSS observations to confirm large corrections to an active INS track.
@@ -133,7 +155,7 @@
 
 ## 0.5.1
 
-- Refined English instrument labels, POS and INS monitor pages, and action keys. `INS EPU` shows the INS model’s position uncertainty with an uncalibrated confidence level. `LAST POS Δ` shows the time-aligned pre-correction INS position minus the GNSS position. [Display terminology](docs/public/display-terms.md)
+- Refined English instrument labels, POS and INS monitor pages, and action keys. `INS EPU` shows the INS model’s position uncertainty in metres or nautical miles. `LAST POS Δ` shows the time-aligned pre-correction INS position minus the GNSS position. [Display terminology](docs/public/display-terms.md)
 
 ## 0.5.0
 

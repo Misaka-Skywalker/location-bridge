@@ -77,7 +77,30 @@ public final class GroundInertialTurnTest {
                 && a.uncertaintyMeters==b.uncertaintyMeters,"replay retains each frame's turn evidence");
     }
 
+    private static void changingSpeed(int sign,double initial,double along,double fraction) {
+        DeadReckoning ins=new DeadReckoning();
+        anchor(ins,START,START,initial,0);
+        double east=0,north=0;
+        for (int i=1;i<=200;i++) {
+            double t=i*.05, course=sign*RATE*t, mid=sign*RATE*(t-.025);
+            double lateral=fraction*(initial+along*t)*sign*RATE;
+            frame(ins,START+i*STEP,along*Math.sin(course)+lateral*Math.cos(course),
+                    along*Math.cos(course)-lateral*Math.sin(course),sign*RATE,0);
+            east+=.05*(initial+along*(t-.025))*Math.sin(mid);
+            north+=.05*(initial+along*(t-.025))*Math.cos(mid);
+        }
+        DeadReckoning.Prediction p=ins.estimate(START+200*STEP);
+        double error=Math.hypot(east-p.longitude*111319.5,north-p.latitude*110574.3);
+        check(error<3,"changing-speed turn endpoint error: "+error);
+        check(Math.abs(Math.IEEEremainder(p.bearingDegrees-sign*90,360))<1.5,"maintain course through braking");
+        check(Math.abs(p.speedMetersPerSecond-(initial+10*along))<.25,"preserve longitudinal acceleration");
+    }
+
     public static void main(String[] args) {
+        for (int sign:new int[]{-1,1}) for (double fraction:new double[]{.5,.65,1}) {
+            changingSpeed(sign,20,-1.2,fraction);
+            changingSpeed(sign,8,1.2,fraction);
+        }
         double left=turn(-1,.65,true), right=turn(1,.65,true);
         turn(1,1,true);
         turn(-1,1,false);

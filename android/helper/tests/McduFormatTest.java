@@ -13,6 +13,9 @@ public final class McduFormatTest {
         check("---",McduFormat.age(100,101));
         check("0.4 s",McduFormat.age(10_000_000_000L,9_600_000_000L));
         check("1.0KT",McduFormat.speed(1852/3600.0));
+        if (McduFormat.trackAvailable(.001,false) || McduFormat.trackAvailable(.2,false)
+                || McduFormat.trackAvailable(5,true) || McduFormat.trackAvailable(Double.NaN,false)
+                || !McduFormat.trackAvailable(.35,false)) throw new AssertionError("stationary track flicker");
         check("---",McduFormat.speed(-1));
         check("---",McduFormat.speed(Double.NaN));
 

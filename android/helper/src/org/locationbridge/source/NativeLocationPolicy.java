@@ -6,7 +6,7 @@ import java.util.function.Consumer;
 
 /** Validates measurements before they can affect either publication or INS calibration. */
 final class NativeLocationPolicy {
-    private static final long S=Selector.SECOND, GPS_MAX=10*S, FUSED_MAX=5*S;
+    private static final long S=Selector.SECOND, GPS_MAX=10*S, FUSED_MAX=5*S, MOTION_FRESH=1_500_000_000L;
     private static final String[] ORDER={"gps","fused","network"};
     private final Map<String,Selector.Fix> candidates=new HashMap<>();
     private final Map<String,Long> seen=new HashMap<>(), cutoffs=new HashMap<>();
@@ -19,6 +19,10 @@ final class NativeLocationPolicy {
     private double agingRate=20;
     private String lastReason="waiting";
     private Track gpsTrack;
+    private final LowSpeedTrack.Relocation relocation=new LowSpeedTrack.Relocation();
+    private LowSpeedTrack.Motion gpsMotion;
+    private Selector.Fix gpsPosition, relocated;
+    private long quietSince;
     private long supersededInsAnchor;
     private DeadReckoning.Prediction lastPublishedIns;
     private final Consumer<String> discardAid;
@@ -53,6 +57,11 @@ final class NativeLocationPolicy {
     private static boolean plausible(Selector.Fix a,Selector.Fix b) {
         double dt=Math.abs(b.elapsed-a.elapsed)/(double)S;
         return distance(a,b)<=450*dt+3*(a.accuracy+b.accuracy)+100;
+    }
+    private boolean conflictsWithGnss(Selector.Fix fix) {
+        // A standby can become the newest selected fix while GNSS is unavailable.
+        // Retain the independent GNSS travel bound even after its velocity goes stale.
+        return gpsTrack!=null && (!plausible(gpsTrack.fix,fix) || gpsTrack.conflicts(fix,agingRate));
     }
 
     /** Project only over a short interval. A late callback must be tested at its measurement time. */
@@ -161,19 +170,40 @@ final class NativeLocationPolicy {
         return p!=null && p.anchorElapsed==supersededInsAnchor;
     }
     synchronized void observeOutput(PositionPublication.Output output,DeadReckoning.Prediction estimate) {
+        if (gpsTrack!=null && output!=null && output.measured==gpsTrack.fix) gpsPosition=output.position;
         if (output!=null && output.prediction!=null) lastPublishedIns=output.prediction;
         else if ((output!=null && "gps".equals(output.source)) ||
                 (estimate!=null && ("disagree".equals(estimate.speedCheck) || superseded(estimate))))
             lastPublishedIns=null;
     }
-    private boolean insConflict(Selector.Fix f,DeadReckoning.Prediction p,long now) {
-        if (preferences.rejected("inertial")) return false;
-        if (PositionPublication.usable(p,now)) return !superseded(p) && conflictsWithIns(f,p);
-        // Short IMU gaps must not erase the last known trajectory. This history only
-        // screens auxiliary inputs. It cannot authorize continued inertial publication.
-        return p==null && !"gps".equals(f.source) && lastPublishedIns!=null
-                && now-lastPublishedIns.elapsed<=GPS_MAX && !superseded(lastPublishedIns)
-                && conflictsWithIns(f,lastPublishedIns);
+    synchronized boolean relocated(Selector.Fix fix) { return fix!=null && fix==relocated; }
+
+    private void rememberMotion(Selector.Fix fix,LowSpeedTrack.Motion motion) {
+        relocated=relocation.pending()?fix:null;
+        relocation.clear();
+        if (motion==null || !LowSpeedTrack.canStillBeStopped(motion)) quietSince=0;
+        else if (relocated!=null || gpsMotion==null || motion.time-gpsMotion.time>MOTION_FRESH
+                || quietSince==0 || !motion.quiet && gpsMotion.time-quietSince<2*S)
+            quietSince=motion.quiet?motion.time:0;
+        gpsMotion=motion;
+        gpsPosition=fix;
+    }
+    private boolean stationary(long time,DeadReckoning.Prediction reference) {
+        if (gpsMotion==null || quietSince==0 || gpsMotion.time-quietSince<2*S) return false;
+        if (time-gpsMotion.time<=GPS_MAX) return true;
+        // After GPS expiry require independent support from the continuing estimate.
+        return reference!=null && reference.speedMetersPerSecond<=1 && gpsPosition!=null
+                && Selector.distanceMeters(reference.latitude,reference.longitude,
+                        gpsPosition.latitude,gpsPosition.longitude)<=40;
+    }
+    private DeadReckoning.Prediction reference(DeadReckoning.Prediction p,long now) {
+        if (preferences.rejected("inertial")) return null;
+        // History screens incoming measurements during a brief gap. It never
+        // extends the half-second deadline for actually publishing an estimate.
+        if (p==null && lastPublishedIns!=null && now>=lastPublishedIns.elapsed
+                && now-lastPublishedIns.elapsed<=GPS_MAX && !superseded(lastPublishedIns))
+            return lastPublishedIns;
+        return PositionPublication.usable(p,now) && !superseded(p)?p:null;
     }
     private void discard(String source) {
         candidates.remove(source);
@@ -183,11 +213,12 @@ final class NativeLocationPolicy {
     }
     // An auxiliary callback may precede a delayed GNSS observation or a fresh IMU frame.
     synchronized void recheckStandby(DeadReckoning.Prediction estimate,long now) {
+        DeadReckoning.Prediction reference=reference(estimate,now);
         for (String source:ORDER) {
             if ("gps".equals(source)) continue;
             Selector.Fix cached=candidates.get(source);
             if (cached!=null && now-cached.elapsed<=maxAge(source)
-                    && ((gpsTrack!=null && gpsTrack.conflicts(cached,agingRate)) || insConflict(cached,estimate,now))) {
+                    && (conflictsWithGnss(cached) || reference!=null && conflictsWithIns(cached,reference))) {
                 discard(source);
                 reject(source,"track_conflict");
             }
@@ -208,30 +239,43 @@ final class NativeLocationPolicy {
             return reject(source,"out_of_order");
         seen.put(source,f.elapsed);
         boolean gps="gps".equals(source);
-        boolean trackConflict=gpsTrack!=null && gpsTrack.conflicts(f,agingRate);
-        boolean insConflict=insConflict(f,estimate,now);
+        boolean trackConflict=gps ? gpsTrack!=null && gpsTrack.conflicts(f,agingRate) : conflictsWithGnss(f);
+        DeadReckoning.Prediction reference=reference(estimate,now);
+        boolean insConflict=reference!=null && conflictsWithIns(f,reference);
+        boolean jump=anchor!=null && !plausible(anchor,f);
         if (!gps && (trackConflict || insConflict)) {
             // A repeated network coordinate (including its fused mirror) is not corroboration.
             discard(source);
             return reject(source,"track_conflict");
         }
-        boolean jump=anchor!=null && !plausible(anchor,f);
         Track observation=new Track(f,speed,speedAccuracy,course,courseAccuracy);
+        LowSpeedTrack.Motion motion=null;
+        boolean hold=false;
+        if (gps) {
+            motion=LowSpeedTrack.motion(f.elapsed,now,speed,speedAccuracy,course,courseAccuracy,f.accuracy);
+            if (motion==null && relocation.pending() && (now-f.elapsed>MOTION_FRESH
+                    || f.accuracy<=0 || f.accuracy>300))
+                return reject(source,"reacquiring");
+            hold=relocation.hold(f,motion,gpsTrack==null?null:gpsTrack.fix,gpsMotion,gpsPosition,
+                    stationary(f.elapsed,reference));
+        }
         if (jump || trackConflict || insConflict) {
             boolean primaryRecovery=gps && anchor!=null && !"gps".equals(anchor.source);
             if (jump && !primaryRecovery && (f.elapsed<=anchor.elapsed || now-anchor.elapsed<=GPS_MAX))
                 return reject(source,"jump");
-            if (!confirmed(observation))
+            if (!confirmed(observation) || hold)
                 return reject(source,trackConflict || insConflict?"track_conflict":"reacquiring");
             // A consistent new GNSS track can correct a drifted INS, even before a weak fix
             // qualifies for alignment. Do not let the old anchor veto every subsequent fix.
-            if (insConflict) supersededInsAnchor=estimate.anchorElapsed;
+            if (insConflict) supersededInsAnchor=reference.anchorElapsed;
             for (String name:ORDER) if (candidates.containsKey(name)) discard(name);
             recoveries.clear();
             anchor=null;
             gpsTrack=null;
         } else recoveries.remove(source);
+        if (hold) return reject(source,"reacquiring");
         if (gps) {
+            rememberMotion(f,motion);
             observation.compareWith(gpsTrack);
             gpsTrack=observation;
             recheckStandby(estimate,now);
@@ -246,7 +290,13 @@ final class NativeLocationPolicy {
         candidates.remove(source);
         recoveries.remove(source);
         if (anchor!=null && source.equals(anchor.source)) anchor=null;
-        if ("gps".equals(source)) gpsTrack=null;
+        if ("gps".equals(source)) {
+            gpsTrack=null;
+            gpsMotion=null;
+            gpsPosition=relocated=null;
+            quietSince=0;
+            relocation.clear();
+        }
         if (source.equals(current)) current=null;
     }
     synchronized void remove(String source,long now) {
@@ -277,4 +327,26 @@ final class NativeLocationPolicy {
     }
     synchronized long rejectedCount() { return rejects; }
     synchronized long switchCount() { return switches; }
+    synchronized void alignOnReference(long now) {
+        for (String name:ORDER) {
+            withdraw(name,now);
+            sourceReasons.put(name,"waiting");
+        }
+        lastPublishedIns=null;
+        supersededInsAnchor=0;
+        lastReason="waiting";
+    }
+
+    // A recent fix can prefill a user-confirmed reference without extending its publication life.
+    synchronized Selector.Fix referenceCandidate(long now) {
+        Selector.Fix choice=best(now);
+        if (choice!=null) return choice;
+        for (String name:ORDER) {
+            Selector.Fix f=candidates.get(name);
+            if (f!=null && !preferences.rejected(name) && Selector.valid(f,now) && now-f.elapsed<=120*S
+                    && (anchor==null || plausible(anchor,f)) && (choice==null || f.elapsed>choice.elapsed))
+                choice=f;
+        }
+        return choice;
+    }
 }

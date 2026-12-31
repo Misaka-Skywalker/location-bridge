@@ -7,7 +7,25 @@ public final class DeadReckoningTest {
     static void step(DeadReckoning dr,long until,double east,double north) {
         for (long time=T+200_000_000L;time<=until;time+=200_000_000L) check(dr.acceleration(time,east,north,time),"valid sensor step");
     }
+    private static void displayedUncertainty() {
+        DeadReckoning dr=new DeadReckoning();
+        check(dr.anchor(gps(T,5),100,.5,90,0,T),"initial EPU anchor");
+        check(dr.observeEstimate(T).epuMeters==5,"start at reported accuracy");
+        step(dr,T+60*S,0,0);
+        DeadReckoning.Prediction p=dr.estimate(T+60*S);
+        check(p.epuMeters>30 && p.epuMeters<300,"moving EPU retains velocity and drift terms");
+        check(p.uncertaintyMeters==5435,"selection budget remains unchanged");
+        dr.setUncertaintyGrowthScale(2);
+        double degraded=dr.estimate(T+60*S).epuMeters;
+        check(degraded==p.epuMeters,"a poll must not revise the EPU of a published sample");
+        dr.setUncertaintyGrowthScale(1);
+        check(dr.estimate(T+60*S+1).epuMeters==degraded,"polling cannot erase uncertainty");
+        check(dr.anchor(gps(T+60*S,8),100,.5,90,0,T+60*S),"realignment");
+        check(dr.estimate(T+60*S).epuMeters==8,"new anchor resets EPU");
+    }
+
     public static void main(String[] args) {
+        displayedUncertainty();
         DeadReckoning dr=new DeadReckoning();
         check(!dr.anchor(gps(T,5),0,1,90,5,T),"low speed rejected");
         check(!dr.anchor(gps(T,5),300,Double.NaN,90,5,T),"unknown speed accuracy rejected");

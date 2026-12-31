@@ -158,7 +158,7 @@ final class SpanishStrings {
         strings.put("已结束", "Finalizada");
         strings.put("连接异常", "Error");
         strings.put("状态未知", "Estado desconocido");
-        strings.put("尚未确认模拟位置已清除，请在 Termux 中查看", "No se confirmó el borrado de la ubicación simulada. Revisa Termux.");
+        strings.put("请在 Termux 核对模拟位置清除结果", "Comprueba en Termux si se borró la ubicación simulada.");
         strings.put("请在手机弹窗中允许访问 USB 设备", "Permite el acceso al dispositivo USB en el aviso del teléfono.");
         strings.put("请检查数据线，并在手机上启用 OTG", "Comprueba el cable USB y activa OTG en el teléfono.");
         strings.put("正在检查并纠正 USB 主机角色", "Comprobando y corrigiendo el rol de host USB…");

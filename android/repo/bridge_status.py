@@ -57,6 +57,8 @@ def make_status(info, worker, fix, *, phase, issue, now, utc_ms):
     pending=worker.get('clear_pending') if fresh else None
     if type(pending) is not bool: pending=None
     if pending and phase in ('stopping','stopped','error'): issue='clear_unconfirmed'
+    if worker.get('failed_cleanup') is True:
+        issue = 'clear_unconfirmed'
     age=last_fix_age_ms(worker, fix, now) if fresh else None
     report = {'protocol':1,'run_id':info.get('run_id') or 'none','sent_elapsed_ms':int(now*1000), 'sent_utc_ms':utc_ms,
             'phase':phase,'transport':info.get('transport','none'),'mode':info.get('mode','none'),

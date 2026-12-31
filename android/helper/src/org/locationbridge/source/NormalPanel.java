@@ -115,7 +115,7 @@ final class NormalPanel extends DashboardPanel {
         addView(inertial, new LayoutParams(-1, -2));
     }
 
-    @Override void render(JSONObject snapshot, boolean permission, boolean enabled, JSONObject report) {
+    @Override void render(JSONObject snapshot, boolean permission, boolean enabled, JSONObject report,String failure) {
         inertialEnabled = enabled;
         inertial.setChecked(enabled);
         boolean running = snapshot != null && snapshot.optBoolean("running");
@@ -128,8 +128,11 @@ final class NormalPanel extends DashboardPanel {
         String heading = DashboardText.get(setup ? "尚未配对" : state);
         if (!heading.contentEquals(status.getText())) status.setText(heading);
         locator.tint(setup ? TEAL : estimated || !permission ? WARN : sample != null ? TEAL : MUTED);
-        note.setVisibility(setup ? VISIBLE : GONE);
+        boolean reference=estimated && "reference".equals(sample.optString("anchor_source"));
+        note.setVisibility(setup || reference ? VISIBLE : GONE);
+        note.setTextColor(reference?WARN:MUTED);
         if (setup) note.setText(DashboardText.get("先完成配对，才能连接设备。"));
+        else if (reference) note.setText(referenceNote(sample));
         if (running) setOperation("STOP", "停止定位");
         else if (setup) setOperation("SETUP_WIZARD", "开始配置");
         else if (!permission) setOperation("AUTH", "授予位置权限");
@@ -148,6 +151,7 @@ final class NormalPanel extends DashboardPanel {
         renderBridge(report, bridgeHeading, bridgeDetails, TEAL, WARN);
         connection.setVisibility(paired || (report != null && (report.optBoolean("fresh")
                 || report.optBoolean("clear_pending") || !report.isNull("report_age_ms"))) ? VISIBLE : GONE);
+        if (failure!=null) fault(failure);
     }
 
     @Override void pairing(String message) {
@@ -158,7 +162,7 @@ final class NormalPanel extends DashboardPanel {
 
     @Override void recording(boolean active) { log.setVisibility(active ? VISIBLE : GONE); }
 
-    @Override void fault(String message) {
+    private void fault(String message) {
         readings.setVisibility(GONE);
         locator.tint(WARN);
         status.setText(DashboardText.get("状态读取失败"));

@@ -1,7 +1,6 @@
 package org.locationbridge.source;
 
 import android.content.Context;
-import android.hardware.GeomagneticField;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -16,7 +15,7 @@ final class NativeMotionSensors implements SensorEventListener {
     interface Listener {
         void onSample(long elapsedNanos, double eastMps2, double northMps2,
                       double magnitudeMps2, double angularSpeedRadPerSecond, float[] calibrationPose,
-                      double[] turnRates);
+                      double[] turnRates, boolean leveledRaw, float[] restPose);
         void onInvalidated(String reason);
     }
     interface LogSink { void offer(String line); }
@@ -45,6 +44,9 @@ final class NativeMotionSensors implements SensorEventListener {
     private int rotationAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE, accelerationAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE;
     private String state = "stopped", headingAccuracy = "unknown";
     private final MotionReference reference = new MotionReference();
+    private final InertialBias beforePress = new InertialBias();
+    private final InitialRestHold.CalibrationWindow beforeRest = new InitialRestHold.CalibrationWindow();
+    private String referenceModel;
     private final MotionOrientationHistory orientations = new MotionOrientationHistory();
     private final GyroLeveledAcceleration gyroLevel = new GyroLeveledAcceleration();
     private final MotionAccelerationGate accelerationGate = new MotionAccelerationGate();
@@ -88,14 +90,18 @@ final class NativeMotionSensors implements SensorEventListener {
             stopMain();
         });
     }
-    void setReference(double lat, double lon, double altitudeMeters, long utcMillis, long elapsedNanos, boolean altitudeKnown) {
-        final long generation;
-        synchronized(lock) { if (!desiredRunning) return; generation=lifecycle; }
-        runMain(() -> referenceMain(lat,lon,altitudeMeters,utcMillis,elapsedNanos,altitudeKnown,generation));
+    InertialBias.Calibration calibration(long now,double declination) {
+        synchronized(lock) { return beforePress.beforeAlignment(now,declination); }
+    }
+    InitialRestHold.Calibration restCalibration(long now,double declination) {
+        synchronized(lock) { return beforeRest.fit(now,declination); }
     }
     private void runMain(Runnable task) { if (Looper.myLooper() == Looper.getMainLooper()) task.run(); else main.post(task); }
     private void invalidate(String reason) {
-        synchronized(lock) { state=reason; rejected++; gyroLevel.clear(); gyroLevelActive=false; gyroLevelLast=0; }
+        synchronized(lock) {
+            state=reason; rejected++; gyroLevel.clear(); gyroLevelActive=false; gyroLevelLast=0;
+            beforeRest.clear();
+        }
         listener.onInvalidated(reason);
     }
     private void startMain() {
@@ -165,6 +171,8 @@ final class NativeMotionSensors implements SensorEventListener {
         if (manager != null) manager.unregisterListener(this);
         synchronized(lock) {
             started=false; rotationRegistered=false; accelerationRegistered=false; reference.clear();
+            beforePress.clear();
+            beforeRest.clear();
             rotationTime=0; accelerationGate.clear(); orientations.clear();
             gyroLevel.clear(); gyroLevelActive=false; gyroLevelLast=0; levelingRawRegistered=false;
             rotationAccuracy=SensorManager.SENSOR_STATUS_UNRELIABLE; accelerationAccuracy=SensorManager.SENSOR_STATUS_UNRELIABLE;
@@ -176,15 +184,21 @@ final class NativeMotionSensors implements SensorEventListener {
         }
         listener.onInvalidated("stopped");
     }
-    private void referenceMain(double lat,double lon,double altitude,long utc,long elapsed,boolean altitudeKnown,long lifecycleToken) {
+    boolean setReference(double lat,double lon,double altitude,long utc,long elapsed,boolean altitudeKnown,
+                         double declination,String model) {
         boolean usable;
         synchronized(lock) {
-            if (!desiredRunning || lifecycle!=lifecycleToken || activeLifecycle!=lifecycleToken || !started || !rotationRegistered || !accelerationRegistered) return;
+            if (!desiredRunning || activeLifecycle!=lifecycle || !started || !rotationRegistered || !accelerationRegistered)
+                return false;
             usable = reference.update(lat, lon, altitude, utc, elapsed, altitudeKnown,
-                    SystemClock.elapsedRealtimeNanos(), () -> new GeomagneticField((float)lat, (float)lon,
-                            altitudeKnown ? (float)altitude : 0, utc).getDeclination());
+                    SystemClock.elapsedRealtimeNanos(), () -> declination);
+            if (usable && reference.elapsedNanos()==elapsed) {
+                referenceModel=model;
+                gyroLevel.alignedAt(elapsed);
+            }
         }
         if (!usable) invalidate("invalid_reference");
+        return usable;
     }
     @Override public void onAccuracyChanged(Sensor sensor,int accuracy) {
         if (Looper.myLooper()!=Looper.getMainLooper()) { main.post(() -> onAccuracyChanged(sensor,accuracy)); return; }
@@ -193,7 +207,7 @@ final class NativeMotionSensors implements SensorEventListener {
             active=started;
             if (sensor==gyroscope) {
                 if (accuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) {
-                    orientations.clearGyroscope();gyroLevel.clear();gyroLevelActive=false;
+                    orientations.clearGyroscope();gyroLevel.clear();gyroLevelActive=false;beforeRest.clear();
                 }
                 return;
             } else if (sensor==rawAcceleration && levelingRawRegistered) {
@@ -286,14 +300,41 @@ final class NativeMotionSensors implements SensorEventListener {
         }
         if (event.sensor!=acceleration) return;
         if(degradedRotation && !MotionSensorPolicy.magneticValid(magneticValues,magneticAccuracy,magneticTime,t)) { synchronized(lock) {orientations.clear();} invalidate("magnetic_unavailable");return; }
-        float[] current; double d, angularSpeed; double[] rates; boolean calibrationSupported; String issue=null;
+        float[] current; double d, angularSpeed; double[] rates;
+        boolean calibrationSupported, restSupported;
+        String issue=null;
         synchronized(lock) {
-            String decision=accelerationGate.observe(t,reference.elapsedNanos(),now,reference.valid());
-            if ("ignore".equals(decision)) return;
-            if (!"accept".equals(decision)) issue=decision;
-            else accelerationAccuracy=event.accuracy;
             current=orientations.at(t);
             angularSpeed=orientations.angularSpeedAt(t);
+            restSupported=!degradedRotation && !gravityFallback && gyroRegistered;
+            calibrationSupported=!degradedRotation && !gravityFallback && "known".equals(headingAccuracy);
+            String decision=accelerationGate.observe(t,reference.elapsedNanos(),now,reference.valid());
+            if ("ignore".equals(decision)) return;
+            boolean warming="reference_expired".equals(decision) && !reference.valid();
+            // Before the first reference there is no true north yet. Keep quiet
+            // magnetic-frame samples and rotate the fitted bias only on ALIGN.
+            if ((restSupported || calibrationSupported || warming && levelingRawRegistered) && current!=null
+                    && rotationAccuracy>=SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) {
+                try {
+                    double[] m=MotionTransform.horizontal(current,event.values,0);
+                    double norm=Math.hypot(Math.hypot(event.values[0],event.values[1]),event.values[2]);
+                    if (calibrationSupported) beforePress.observeBeforeAlignment(t,m[0],m[1],norm,angularSpeed,current);
+                    else beforePress.clear();
+                    if (restSupported) beforeRest.sample(t,m[0],m[1],norm,angularSpeed,current);
+                    else beforeRest.clear();
+                    // Gravity leveling needs no geographic position. Warm it at
+                    // rest, before ALIGN, without ever publishing a navigation fix.
+                    if (warming && levelingRawRegistered)
+                        gyroLevel.estimate(t,m[0],m[1],norm,0,orientations);
+                } catch (IllegalArgumentException invalid) { beforePress.clear();beforeRest.clear();gyroLevel.clear(); }
+            } else {
+                beforePress.clear();
+                beforeRest.clear();
+                if (warming) gyroLevel.clear();
+            }
+            if (warming) { state="waiting_reference"; return; }
+            if (!"accept".equals(decision)) issue=decision;
+            else accelerationAccuracy=event.accuracy;
             if (issue==null && (current==null || rotationAccuracy<SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM)) issue="direction_unavailable";
             d=reference.declination();
             try {
@@ -302,7 +343,6 @@ final class NativeMotionSensors implements SensorEventListener {
                 rates=null;
                 issue="direction_unavailable";
             }
-            calibrationSupported=!degradedRotation && !gravityFallback && "known".equals(headingAccuracy);
         }
         if (issue!=null) { invalidate(issue); return; }
         try {
@@ -324,8 +364,11 @@ final class NativeMotionSensors implements SensorEventListener {
                 if (gyroLevelActive) { gyroLevelSamples++; gyroLevelLast=t; }
                 samples++; state="active";
             }
-            if (recovered!=null) listener.onSample(t,recovered.east,recovered.north,recovered.magnitude,angularSpeed,null,rates);
-            else listener.onSample(t,horizontal[0],horizontal[1],magnitude,angularSpeed,calibrationSupported?current:null,rates);
+            float[] pose=calibrationSupported?current:null;
+            float[] restPose=restSupported?current:null;
+            if (recovered!=null) listener.onSample(t,recovered.east,recovered.north,recovered.magnitude,
+                    angularSpeed,pose,rates,true,restPose);
+            else listener.onSample(t,horizontal[0],horizontal[1],magnitude,angularSpeed,pose,rates,false,restPose);
         } catch (IllegalArgumentException ex) { invalidate("invalid_acceleration"); }
     }
     double uncertaintyGrowthScale() {
@@ -351,6 +394,8 @@ final class NativeMotionSensors implements SensorEventListener {
                     .put("request_hz",20).put("prediction_horizon_s",JSONObject.NULL)
                     .put("uncertainty_growth_scale",uncertaintyGrowthScale())
                     .put("reference_age_s",reference.valid()?(SystemClock.elapsedRealtimeNanos()-reference.elapsedNanos())/(double)SECOND:JSONObject.NULL)
+                    .put("magnetic_declination_deg",reference.valid()?reference.declination():JSONObject.NULL)
+                    .put("declination_source",reference.valid()?referenceModel:JSONObject.NULL)
                     .put("pressure_state",!started?"stopped":!pressureRegistered?"unavailable":pressureTime==0?"waiting":SystemClock.elapsedRealtimeNanos()-pressureTime>5*SECOND?"stale":"active")
                     .put("pressure_hpa",pressureTime==0 || SystemClock.elapsedRealtimeNanos()-pressureTime>5*SECOND?JSONObject.NULL:pressureHpa)
                     .put("rotation_registered",rotationRegistered).put("acceleration_registered",accelerationRegistered)

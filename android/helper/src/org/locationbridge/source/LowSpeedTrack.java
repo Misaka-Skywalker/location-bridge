@@ -8,7 +8,7 @@ final class LowSpeedTrack {
     private static final long RELOCATION_WINDOW=6*SECOND;
     private static final double QUIET=.35, MAX_SPEED=20, MAX_ACCURACY=300;
 
-    private static final class Motion {
+    static final class Motion {
         final long time;
         final double speed, sigma, east, north;
         final boolean speedAvailable, quiet, preciseVelocity;
@@ -29,123 +29,122 @@ final class LowSpeedTrack {
     private int consistent, departureSteps;
     private boolean resting, recentering;
     private Recovery recovery;
-    private Selector.Fix relocationLast;
-    private Selector.Fix restRelocationReference;
-    private Selector.Fix restClusterFirst;
-    private int restClusterCount;
-    private long relocationStart;
-    private int relocationCount;
+    private final Relocation relocation=new Relocation();
+    private final Cluster restCluster=new Cluster();
 
     void reset() {
-        current=previous=null;
-        quietSince=0;
-        consistent=departureSteps=0;
-        resting=recentering=false;
-        recovery=null;
-        relocationLast=null;
-        restRelocationReference=null;
-        clearRestCluster();
+        current=null;
+        startSegment();
+    }
+
+    static Motion motion(long time,long now,double speed,double sigma,double course,double error,double accuracy) {
+        if (now-time>FRESH || !(accuracy>0 && accuracy<=MAX_ACCURACY) || speed>MAX_SPEED) return null;
+        return new Motion(time,speed,sigma,course,error);
     }
 
     void observe(long time,long now,double speed,double sigma,double course,double error,double accuracy) {
-        if (now-time>FRESH || !(accuracy>0 && accuracy<=MAX_ACCURACY) || speed>MAX_SPEED) {
-            reset();
-            return;
-        }
-        current=new Motion(time,speed,sigma,course,error);
+        current=motion(time,now,speed,sigma,course,error,accuracy);
+        if (current==null) startSegment();
     }
 
     boolean resting() { return resting; }
     boolean recovering() { return recovery!=null; }
 
-    private void clearRestCluster() {
-        restClusterFirst=null;
-        restClusterCount=0;
-    }
-
-    private boolean observeRestCluster(Selector.Fix raw,boolean gap) {
-        if (gap || restClusterFirst==null || distance(restClusterFirst,raw)>
-                Math.max(2,Math.min(5,.4*Math.min(restClusterFirst.accuracy,raw.accuracy)))) {
-            restClusterFirst=raw;
-            restClusterCount=0;
+    private static final class Cluster {
+        Selector.Fix first;
+        int count;
+        void clear() { first=null; count=0; }
+        boolean observe(Selector.Fix raw,boolean gap) {
+            if (gap || first==null || distance(first,raw)>
+                    Math.max(2,Math.min(5,.4*Math.min(first.accuracy,raw.accuracy)))) {
+                first=raw;
+                count=0;
+            }
+            return ++count>=3 && raw.elapsed-first.elapsed>=FRESH;
         }
-        restClusterCount++;
-        return restClusterCount>=3 && raw.elapsed-restClusterFirst.elapsed>=FRESH;
     }
 
-    private static boolean canStillBeStopped(Motion motion) {
+    static boolean canStillBeStopped(Motion motion) {
         return !motion.speedAvailable || motion.quiet || (motion.speed<4 && motion.speed<=2*motion.sigma);
     }
 
-    // A high nominal accuracy can arrive before the coordinates stabilize on
-    // reacquisition. Hold a large, physically inconsistent shift while the
-    // fixes converge. Repeated polls never count as additional measurements.
-    boolean awaitingRelocation(PositionPublication.Output last,Selector.Fix raw,long now) {
-        if (raw==relocationLast) return true;
-        Motion a=previous, b=current;
-        if (!"gps".equals(raw.source) || b==null || raw.elapsed!=b.time || now-b.time>FRESH) {
-            restRelocationReference=null;
-            relocationLast=null;
-            return false;
+    /** One vote per measurement. Admission runs before alignment, even without a UI or socket poll. */
+    static final class Relocation {
+        private final Cluster cluster=new Cluster();
+        private Selector.Fix pending, stationaryReference;
+        private long start;
+        private int count;
+
+        void clear() {
+            pending=stationaryReference=null;
+            cluster.clear();
         }
-        if (restRelocationReference==null && relocationLast==null && canStillBeStopped(b)
-                && resting && a!=null && quietSince>0 && a.time-quietSince>=2*SECOND
-                && last!=null && "gps".equals(last.source) && last.elapsed==a.time
-                && largeRelocation(last.position,raw)) {
-            restRelocationReference=last.position;
-            clearRestCluster();
-        }
-        if (restRelocationReference!=null) {
-            if (!canStillBeStopped(b) || !largeRelocation(restRelocationReference,raw)) {
-                restRelocationReference=relocationLast=null;
-                clearRestCluster();
+
+        boolean pending() { return pending!=null; }
+
+        boolean hold(Selector.Fix raw,Motion b,Selector.Fix prior,Motion a,
+                     Selector.Fix position,boolean stopped) {
+            if ("gps".equals(raw.source) && pending!=null && raw.elapsed<=pending.elapsed) return true;
+            if (b==null || raw.elapsed!=b.time || !"gps".equals(raw.source)) {
+                clear();
                 return false;
             }
-            boolean gap=relocationLast==null || raw.elapsed-relocationLast.elapsed>FRESH;
-            boolean confirmed=observeRestCluster(raw,gap);
-            relocationLast=raw;
-            if (!confirmed) return true;
-            restRelocationReference=null;
-            clearRestCluster();
-            finishRelocation();
-            return false;
+            if (pending==null && stopped && position!=null && largeRelocation(position,raw))
+                stationaryReference=position;
+            if (stationaryReference!=null) {
+                if (!canStillBeStopped(b) || !largeRelocation(stationaryReference,raw)) {
+                    clear();
+                    return false;
+                }
+                boolean gap=pending==null || raw.elapsed-pending.elapsed>FRESH;
+                pending=raw;
+                return !cluster.observe(raw,gap);
+            }
+            if (!Double.isFinite(b.east) || !(raw.accuracy>0 && raw.accuracy<=30)) {
+                clear();
+                return false;
+            }
+            if (pending==null) {
+                if (prior==null || a==null || prior.elapsed!=a.time || !Double.isFinite(a.east)
+                        || prior.accuracy<=2*raw.accuracy || b.time-a.time<=FRESH || b.time-a.time>10*SECOND)
+                    return false;
+                double dt=(b.time-a.time)/1e9;
+                double reachable=(Math.max(a.speed,b.speed)+2*Math.max(a.sigma,b.sigma)+4)*dt;
+                if (distance(prior,raw)<=reachable+2*prior.accuracy+raw.accuracy) return false;
+                start=raw.elapsed;
+                count=1;
+            } else {
+                double dt=(raw.elapsed-pending.elapsed)/1e9;
+                if (raw.elapsed-pending.elapsed<=FRESH && distance(pending,raw)<=(b.speed+2)*dt+4)
+                    count++;
+                else count=1;
+            }
+            pending=raw;
+            return count<3 && raw.elapsed-start<RELOCATION_WINDOW;
         }
-        if (!Double.isFinite(b.east) || !(raw.accuracy>0 && raw.accuracy<=30)) {
-            relocationLast=null;
-            return false;
+
+        private static boolean largeRelocation(Selector.Fix reference,Selector.Fix raw) {
+            return distance(reference,raw)>Math.max(300,3*raw.accuracy);
         }
-        if (relocationLast==null) {
-            if (last==null || !"gps".equals(last.source) || a==null || a.time!=last.elapsed
-                    || !Double.isFinite(a.east) || last.measured.accuracy<=2*raw.accuracy
-                    || b.time-a.time<=FRESH || b.time-a.time>10*SECOND) return false;
-            double dt=(b.time-a.time)/1e9;
-            double reachable=(Math.max(a.speed,b.speed)+2*Math.max(a.sigma,b.sigma)+4)*dt;
-            if (distance(last.measured,raw)<=reachable+2*last.measured.accuracy+raw.accuracy) return false;
-            relocationStart=raw.elapsed;
-            relocationCount=1;
-            relocationLast=raw;
-            return true;
-        }
-        double dt=(raw.elapsed-relocationLast.elapsed)/1e9;
-        if (dt>0 && raw.elapsed-relocationLast.elapsed<=FRESH
-                && distance(relocationLast,raw)<=(b.speed+2)*dt+4) relocationCount++;
-        else relocationCount=1;
-        relocationLast=raw;
-        if (relocationCount<3 && raw.elapsed-relocationStart<RELOCATION_WINDOW) return true;
-        // Resume directly at the confirmed coordinate, without feeding the
-        // offset through a gradual correction that looks like aircraft motion.
-        finishRelocation();
+    }
+
+    boolean awaitingRelocation(PositionPublication.Output last,Selector.Fix raw,long now) {
+        boolean same=last!=null && "gps".equals(last.source) && previous!=null && last.elapsed==previous.time;
+        boolean stopped=same && resting && quietSince>0 && previous.time-quietSince>=2*SECOND;
+        if (relocation.hold(raw,now-raw.elapsed<=FRESH?current:null,same?last.measured:null,previous,
+                same?last.position:null,stopped)) return true;
+        if (relocation.pending()) startSegment();
         return false;
     }
 
-    private void finishRelocation() {
+    void startSegment() {
         previous=null;
         recovery=null;
-        relocationLast=null;
-    }
-
-    private static boolean largeRelocation(Selector.Fix reference,Selector.Fix raw) {
-        return distance(reference,raw)>Math.max(300,3*raw.accuracy);
+        relocation.clear();
+        restCluster.clear();
+        quietSince=0;
+        resting=recentering=false;
+        consistent=departureSteps=0;
     }
 
     // Compare fixes in a frame moving with measured GPS velocity. Neither
@@ -253,7 +252,7 @@ final class LowSpeedTrack {
             recovery=null;
             consistent=departureSteps=0;
             resting=recentering=false;
-            clearRestCluster();
+            restCluster.clear();
             quietSince=b.quiet?b.time:0;
             DeadReckoning.Prediction p=last.prediction;
             if (a==null || !b.speedAvailable || b.time<=a.time || b.time-a.time>RECENT_GPS || raw.accuracy<=50
@@ -297,7 +296,7 @@ final class LowSpeedTrack {
         if (!resting) {
             quietSince=0;
             recentering=false;
-            clearRestCluster();
+            restCluster.clear();
             if (!b.speedAvailable) return null;
         } else if (quietSince==0 || (gap && !wasQuiet)) quietSince=b.time;
         boolean relocated=distance>Math.max(300,3*raw.accuracy);
@@ -310,7 +309,7 @@ final class LowSpeedTrack {
                     && b.time-a.time<=MAX_RECOVERY_GAP;
             if (!(wasQuiet && resting) && (!canBridge || relocated)) {
                 quietSince=resting?b.time:0;
-                clearRestCluster();
+                restCluster.clear();
                 return null;
             }
         }
@@ -324,7 +323,7 @@ final class LowSpeedTrack {
         if (!resting && !directed && catchUp && raw.accuracy<=12 && distance>50) return raw;
         if (resting) {
             if (!a.quiet && !wasQuiet && distance<12) return null;
-            boolean stable=observeRestCluster(raw,gap);
+            boolean stable=restCluster.observe(raw,gap);
             boolean resolved=stable && departureSteps==0 && (distance>Math.max(5,1.15*raw.accuracy)
                     && (raw.accuracy<=12 || !b.speedAvailable || distance>2.5*raw.accuracy) || recentering);
             if (resolved && (relocated || raw.accuracy<=12 && distance>50)) return raw;

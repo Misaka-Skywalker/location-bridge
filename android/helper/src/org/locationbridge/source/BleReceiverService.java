@@ -49,6 +49,7 @@ public final class BleReceiverService extends Service {
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static volatile BleReceiverService instance;
     private static final String USE_PREFS = "external_location_use", MANUAL_EXCLUDED = "manual_excluded";
+    private static volatile long lastManualExclusion;
     private ExternalUseGate useGate;
     private ExternalPositionStore positions;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -88,10 +89,16 @@ public final class BleReceiverService extends Service {
         return context.getSharedPreferences(USE_PREFS, MODE_PRIVATE).getBoolean(MANUAL_EXCLUDED, false);
     }
     /** Changes candidate eligibility only; leaves GATT, subscriptions and reception running. */
-    static boolean setManualExcluded(Context context, boolean excluded) {
-        if (!context.getSharedPreferences(USE_PREFS, MODE_PRIVATE).edit().putBoolean(MANUAL_EXCLUDED, excluded).commit()) return false;
+    static synchronized boolean setManualExcluded(Context context, boolean excluded) {
+        android.content.SharedPreferences prefs=context.getSharedPreferences(USE_PREFS, MODE_PRIVATE);
+        boolean changed=excluded && !prefs.getBoolean(MANUAL_EXCLUDED,false);
+        if (!prefs.edit().putBoolean(MANUAL_EXCLUDED,excluded).commit()) return false;
         BleReceiverService service=instance;
-        if (service != null) synchronized(service.dataLock) { service.useGate.setManualExcluded(excluded,SystemClock.elapsedRealtimeNanos()); }
+        if (service != null) synchronized(service.dataLock) {
+            long now=SystemClock.elapsedRealtimeNanos();
+            service.useGate.setManualExcluded(excluded,now);
+            if (changed) lastManualExclusion=now;
+        } else if (changed) lastManualExclusion=SystemClock.elapsedRealtimeNanos();
         return true;
     }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -325,15 +332,17 @@ public final class BleReceiverService extends Service {
         String reason=useGate.manualExcluded() ? "manual_excluded" : !connected ? "disconnected" : useGate.reason(now,wall);
         ExternalPositionStore.Candidate candidate=connected ? positions.selected(now,wall) : null;
         return positionEnvelope(state,connected,receiverId,now,reason,useGate.manualExcluded(),useGate.waitingAfterTxt(),
+                lastManualExclusion,
                 candidate == null ? JSONObject.NULL : ExternalBleSnapshot.sample(candidate));
     }
     private static JSONObject positionEnvelope(String state,boolean connected,String receiver,long now,String reason,
-                                               boolean excluded,boolean waiting,Object sample) throws JSONException {
+                                               boolean excluded,boolean waiting,long lastExclusion,Object sample) throws JSONException {
         return new JSONObject().put("protocol",1).put("kind","external_gnss").put("state",state)
                 .put("elapsed_realtime_nanos",now).put("connected",connected)
                 .put("receiver_id",receiver == null ? JSONObject.NULL : receiver)
                 .put("selection",new JSONObject().put("eligible","eligible".equals(reason)).put("reason",reason)
-                        .put("manual_excluded",excluded).put("waiting_after_txt",waiting))
+                        .put("manual_excluded",excluded).put("waiting_after_txt",waiting)
+                        .put("last_manual_exclusion_elapsed_nanos",lastExclusion>0?lastExclusion:JSONObject.NULL))
                 .put("sample",sample);
     }
     static JSONObject positionSnapshot(Context context) {
@@ -373,7 +382,8 @@ public final class BleReceiverService extends Service {
     private static JSONObject emptyPositionSnapshot(Context context) {
         boolean excluded=manualExcluded(context);
         try { return positionEnvelope("stopped",false,null,SystemClock.elapsedRealtimeNanos(),
-                excluded ? "manual_excluded" : "disconnected",excluded,false,JSONObject.NULL); }
+                excluded ? "manual_excluded" : "disconnected",excluded,false,
+                lastManualExclusion,JSONObject.NULL); }
         catch (JSONException impossible) { return new JSONObject(); }
     }
     private static JSONObject emptySnapshot(Context context) {

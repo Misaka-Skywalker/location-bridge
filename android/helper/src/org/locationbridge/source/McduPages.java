@@ -53,6 +53,8 @@ final class McduPages {
         if(!alert.isEmpty() && (predicted || page==Page.INS)) return Language.tr(alert);
         if(!note.isEmpty()) return note;
         if(!running) return DashboardText.get("定位已停止");
+        if(predicted && "reference".equals(sample.optString("anchor_source")))
+            return DashboardPanel.referenceNote(sample);
         if(predicted) return Language.tr("● 惯性推算中");
         if(sample==null) return DashboardText.get("等待定位");
         switch(str(sample,"position_filter","")) {
@@ -94,7 +96,7 @@ final class McduPages {
     }
     private void track(int slot) {
         JSONObject data=predicted?sample:motion;
-        boolean unreliable=predicted && (disputed || !(value(sample,"speed_m_s")>0));
+        boolean unreliable=predicted && !McduFormat.trackAvailable(value(sample,"speed_m_s"),disputed);
         field(slot,predicted?"INS TRK":"TRK TRUE","真航迹角",unreliable?NONE:number(data,"bearing_deg","%05.1f°"));
     }
     private void toggleINS(int slot) {
@@ -126,8 +128,12 @@ final class McduPages {
         double accuracy=predicted?Double.NaN:value(motion,"speed_accuracy_m_s");
         field(5,"GS ACC","地速精度",McduFormat.speed(accuracy),DisplayUnits.speed(accuracy));
         track(6);
-        field(7,"TRK MAG","磁航迹角",number(predicted?null:motion,"magnetic_bearing_deg","%05.1f°"));
-        field(8,"MAG VAR","磁差（估算）",declination(motion));
+        JSONObject magnetic=predicted || motion==null?sensors:motion;
+        Double course=predicted && McduFormat.trackAvailable(value(sample,"speed_m_s"),disputed)
+                ? MagneticCourse.fromTrue(value(sample,"bearing_deg"),value(magnetic,"magnetic_declination_deg")) : null;
+        field(7,"TRK MAG","磁航迹角",course!=null?String.format(Locale.ROOT,"%05.1f°",course)
+                :number(predicted?null:motion,"magnetic_bearing_deg","%05.1f°"));
+        field(8,"MAG VAR","磁差（估算）",declination(magnetic));
         field(9,"TRK ACC","真航迹角精度",number(predicted?null:motion,"bearing_accuracy_deg","%.1f°"));
         field(10,"ALT METRIC","WGS84 椭球高",number(height,"altitude_m","%.1f m"));
         double mps=value(predicted?sample:motion,"speed_m_s");
@@ -139,7 +145,8 @@ final class McduPages {
         field(2,"INS EPU","惯导位置不确定度",distance(estimate));
         speed(3,estimate,true);
         delta(4,"LAST POS Δ","上次校准位置差","distance_m",false);
-        field(5,"GNSS AGE","距上次 GNSS 校准",age(inertial,"last_anchor_elapsed_realtime_nanos"));
+        boolean manual="align_on_ref".equals(str(inertial,"last_anchor_kind",""));
+        field(5,manual?"REF AGE":"GNSS AGE",manual?"距参考对准":"距上次 GNSS 校准",age(inertial,"last_anchor_elapsed_realtime_nanos"));
         delta(6,"ΔE (+E)","东西差（+东）","east_m",true);
         delta(7,"ΔN (+N)","南北差（+北）","north_m",true);
         String aid=age(estimate,"position_aid_elapsed_ns");
@@ -147,18 +154,21 @@ final class McduPages {
         boolean validAid=!"---".equals(aid) && ("FUSED".equals(provider)||"NETWORK".equals(provider));
         field(8,"POS AID","位置辅助来源",validAid?provider:NONE);
         field(9,"AID AGE","距上次位置辅助",validAid?aid:NONE);
-        field(10,"POS Δ AGE","偏差记录龄期",age(correction));
+        action(10,"ALIGN ON REF","参考位置对准","ALIGN_REF");
         toggleINS(11);
         if(!running || !enabled) return Language.tr(running?"已停用":"未运行");
         String reason=inertialReason(str(inertial,"reason","waiting_anchor"));
         if(!reason.isEmpty()) return reason;
         if(estimate==null) return Language.tr("等待校准");
         if(estimate.optBoolean("acceleration_coasting")) return Language.tr("按原速度推算");
+        if(manual) return DashboardPanel.referenceNote(estimate);
         return Language.tr(predicted?"接替中":"已校准");
     }
     private void delta(int slot,String label,String key,String field,boolean signed) {
         double meters=value(correction,field);
-        field(slot,label,key,DisplayUnits.distance(meters,signed),DisplayUnits.correctionDistance(meters,signed));
+        String detail=DisplayUnits.correctionDistance(meters,signed);
+        if (!signed && correction!=null) detail+="\n"+DashboardText.get("偏差记录龄期")+" · "+age(correction);
+        field(slot,label,key,DisplayUnits.distance(meters,signed),detail);
     }
     private void system(){
         JSONObject providers=obj(snapshot,"providers"),selection=obj(snapshot,"selection");
@@ -298,8 +308,8 @@ final class McduPages {
         switch(reason){
             case "eligible":case "gnss_fresh":case "disabled":return "";
             case "gnss_velocity_unavailable":return Language.tr("等待可靠的 GNSS 地速和航迹角");
-            case "waiting_anchor":case "waiting_gnss":return Language.tr("等待 GNSS 数据完成初始校准");
-            case "reference_expired":return Language.tr("需要新的 GNSS 位置以更新磁差");
+            case "waiting_anchor":case "waiting_gnss":case "reference_expired":
+                return DashboardText.get("等待 GNSS 或参考对准");
             case "sensor_stale":case "sensor_timing":return Language.tr("运动数据中断，等待重新校准");
             case "sensor_accuracy_low":case "invalid_sensor_sample":case "heading_accuracy_low":return Language.tr("传感器质量不足，暂停推算");
             case "speed_limit":return Language.tr("推算速度超出范围，等待 GNSS 校准");

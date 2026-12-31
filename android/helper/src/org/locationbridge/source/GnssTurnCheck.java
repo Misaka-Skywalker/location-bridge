@@ -61,6 +61,19 @@ final class GnssTurnCheck {
             return direction*recentChange>recentMargin && direction*change>margin
                     && Math.abs(predicted-change)<=margin+.5*Math.abs(predicted);
         }
+
+        double alignedRate(long time,double rate,double speed) {
+            // A recent sequence of precise GNSS tracks may refine an existing
+            // stable turn. It cannot initiate one or sustain a turn after roll-out.
+            long age=time-newest;
+            if (time<available || age<0 || age>=8*Selector.SECOND || duration==0
+                    || Math.abs(change)<=2*margin || recentChange*rate<=0
+                    || Math.abs(recentChange)<=recentMargin) return rate;
+            double prior=Math.toRadians(change/duration);
+            if (prior*rate<=0 || Math.abs(prior-rate)>Math.min(Math.toRadians(.35),.3*Math.abs(rate))) return rate;
+            double aligned=rate+.7*(1-age/(8.0*Selector.SECOND))*(prior-rate);
+            return Math.abs(aligned)<=Math.toRadians(3.5) && speed*Math.abs(aligned)<=8?aligned:rate;
+        }
     }
 
     private final ArrayDeque<Fix> fixes=new ArrayDeque<>();

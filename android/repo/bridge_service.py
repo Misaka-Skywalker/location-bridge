@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from collections import deque
 import contextlib
+from copy import deepcopy
 import fcntl
 import json
 import hashlib
@@ -785,6 +786,41 @@ def helper_start_deadline():
     return boottime_ms() + 8000
 
 
+class DeliveryControls:
+    """Track user actions independently of ordinary, uninterrupted source changes."""
+    def __init__(self):
+        self.stamps = {}
+        self.issued = {}
+
+    def withdrawals(self, raw):
+        def fields(value):
+            return value if isinstance(value, dict) else {}
+
+        def advanced(key, stamp):
+            limit = raw.get('elapsed_realtime_nanos')
+            if not (type(stamp) is int and type(limit) is int and self.stamps.get(key, 0) < stamp <= limit):
+                return False
+            self.stamps[key] = stamp
+            return True
+
+        prefs = fields(raw.get('source_preferences'))
+        rejected = fields(prefs.get('rejected'))
+        times = fields(prefs.get('last_rejected_elapsed_realtime_nanos'))
+        sources = {s for s in ('gps', 'fused', 'network', 'inertial')
+                   if advanced(s, times.get(s)) or rejected.get(s) is True}
+        external = fields(fields(raw.get('external')).get('selection'))
+        if (advanced('ble_lns', external.get('last_manual_exclusion_elapsed_nanos'))
+                or external.get('manual_excluded') is True):
+            sources.add('ble_lns')
+        inertial = fields(raw.get('inertial'))
+        if inertial.get('enabled') is False:
+            sources.add('inertial')
+        alignment = inertial.get('last_reference_alignment_elapsed_realtime_nanos')
+        if alignment is None and inertial.get('reference_aligned') is True and inertial.get('last_anchor_kind') == 'align_on_ref':
+            alignment = inertial.get('last_anchor_elapsed_realtime_nanos')
+        return sources, advanced('alignment', alignment)
+
+
 async def collect_fusion(session, run_id, done, helper_key, client=None):
     from bridge_external import parse_external_bridge_fix
 
@@ -795,20 +831,29 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
     sequence = 0
     order = FusionOrder()
     last_revocation = None
+    revoked_through = 0
     current_source = None
+    current_fix = None
+    controls = DeliveryControls()
     held_external = None
     published = {}
     active_session = None
     native_sequence = -1
+    previous_record = None
+    last_report = float('-inf')
     measured_sources = ('gps', 'fused', 'network')
     def revoke(reason):
-        nonlocal last_revocation, current_source, held_external
+        nonlocal last_revocation, current_source, current_fix, held_external, revoked_through
+        # A slow worker may still be inside set() when the next fix replaces
+        # the tombstone. Carry this boundary forward for the rest of the run.
+        revoked_through = sequence
         # Retain one tombstone until a new sample is accepted; never extend its age.
         if last_revocation != reason:
             atomic_json(session / 'fix.json', {'run_id':run_id, 'unavailable':True, 'reason':reason})
             last_revocation = reason
         if current_source is not None: published.pop(current_source, None)
         current_source = None
+        current_fix = None
         held_external = None
     while not done.is_set():
         record = {'run_id':run_id, 'helper_error':None, 'providers':{}}
@@ -822,10 +867,29 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
             session_id = raw.get('session_id')
             if active_session != session_id:
                 if active_session is not None: revoke('no_fresh_sample')
+                controls = DeliveryControls()
                 published.clear()
                 held_external = None
                 native_sequence = -1
             active_session = session_id
+            withdrawn, realigned = controls.withdrawals(raw)
+            if realigned:
+                withdrawn.update(controls.issued)
+            boundary = revoked_through
+            for source in withdrawn:
+                boundary = max(boundary, controls.issued.pop(source, 0))
+                published.pop(source, None)
+                if source == 'ble_lns':
+                    held_external = None
+            if boundary > revoked_through:
+                if current_fix is None or current_fix['sequence'] <= boundary:
+                    revoke('reference_realigned' if realigned else 'source_rejected')
+                else:
+                    # Slow workers may still be sending the withdrawn source.
+                    # Keep an unaffected newer fix at its original sequence and age.
+                    revoked_through = boundary
+                    current_fix = dict(current_fix, revoked_through=boundary)
+                    atomic_json(session / 'fix.json', current_fix)
             native_token = token
             native_sequence_newer = (isinstance(native_token, tuple) and len(native_token) == 2
                                      and native_token[0] == session_id
@@ -890,7 +954,11 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
                         seen.add(token)
                         recent.append(token)
                         if len(recent) > 256: seen.discard(recent.popleft())
+                    if revoked_through:
+                        fix['revoked_through'] = revoked_through
                     atomic_json(session / 'fix.json', fix)
+                    current_fix = fix.copy()
+                    controls.issued[source] = sequence
                     last_revocation = None
                     current_source = source
                     if source in measured_sources:
@@ -905,7 +973,12 @@ async def collect_fusion(session, run_id, done, helper_key, client=None):
             issue = str(exc)
             record['helper_error'] = issue if issue in {'authentication_failed','timeout'} else 'unavailable' if isinstance(exc,OSError) or issue == 'socket_error' else 'invalid_response'
             revoke(record['helper_error'])
-        atomic_json(session / 'collector.status.json', record)
+        # A heartbeat is enough when only the fix has changed. Never throttle
+        # the position, withdrawal or error paths along with diagnostic data.
+        if record != previous_record or started-last_report >= 1:
+            atomic_json(session / 'collector.status.json', record)
+            previous_record = deepcopy(record)
+            last_report = started
         try: await asyncio.wait_for(done.wait(), poll_interval)
         except asyncio.TimeoutError: pass
 
@@ -1012,6 +1085,8 @@ async def supervise(args, info):
             set_state('正在检查 USB 控制权，请保持目标设备处于连接状态。')
             try:
                 role = await bridge_usb.request(status_key, stop_requested=stopped)
+            except InterruptedError:
+                raise
             except (OSError, ValueError, asyncio.TimeoutError):
                 status_issue = 'usb_role_failed'
                 raise RuntimeError('无法检查 USB 控制权；请打开定位助手并检查 USB 连接。') from None

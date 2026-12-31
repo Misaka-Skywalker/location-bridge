@@ -80,21 +80,31 @@ final class MotionOrientationHistory {
     }
 
     float[] propagate(float[] matrix,long baseTime,long time) {
-        if (time<=baseTime || time-baseTime>MAX_GYRO_PROPAGATION) return null;
+        return propagate(matrix,baseTime,time,MAX_GYRO_PROPAGATION,MAX_GYRO_GAP);
+    }
+
+    // Two 60 ms raw periods can span one unmatched linear acceleration
+    // callback. Only the low-spin vertical estimate may bridge this interval.
+    float[] propagateLevel(float[] matrix,long baseTime,long time) {
+        return propagate(matrix,baseTime,time,150_000_000L,75_000_000L);
+    }
+
+    private float[] propagate(float[] matrix,long baseTime,long time,long maxDuration,long maxGap) {
+        if (time<=baseTime || time-baseTime>maxDuration) return null;
         AngularRate previous=null;
         float[] result=null;
         long cursor=baseTime;
         for (AngularRate sample:angularRates) {
             if (sample.time>time) break;
             if (sample.time>baseTime) {
-                if (previous==null || sample.time-previous.time>MAX_GYRO_GAP) return null;
+                if (previous==null || sample.time-previous.time>maxGap) return null;
                 if (result==null) result=matrix.clone();
                 rotate(result,previous.device,sample.time-cursor);
                 cursor=sample.time;
             }
             previous=sample;
         }
-        if (previous==null || time-previous.time>MAX_GYRO_GAP) return null;
+        if (previous==null || time-previous.time>maxGap) return null;
         if (result==null) result=matrix.clone();
         rotate(result,previous.device,time-cursor);
         return result;

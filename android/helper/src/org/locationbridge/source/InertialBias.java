@@ -24,7 +24,22 @@ final class InertialBias {
     private double eastBias,northBias;
 
     void observeSample(long time,double east,double north,double magnitude,double angularSpeed,float[] orientation) {
-        if (orientation==null || orientation.length!=9 || !Double.isFinite(angularSpeed)
+        sample(time,east,north,magnitude,angularSpeed,orientation,false);
+    }
+    void observeRawPose(long time,double angularSpeed,float[] orientation) {
+        // Never fit a vendor residual to independent raw force. Retain its
+        // existing calibration only while pose and timing remain valid.
+        samples.clear();
+        if (lastSample==0 || time<=lastSample || time-lastSample>MAX_SAMPLE_GAP || pose==null
+                || orientation==null || orientation.length!=9 || !samePose(orientation)
+                || !(angularSpeed>=0 && angularSpeed<=.08)) clear();
+        else lastSample=time;
+    }
+
+    private void sample(long time,double east,double north,double magnitude,double angularSpeed,
+                        float[] orientation,boolean beforePress) {
+        if (time<=0 || time<=lastSample || !Double.isFinite(east) || !Double.isFinite(north)
+                || orientation==null || orientation.length!=9 || !Double.isFinite(angularSpeed)
                 || angularSpeed<0 || angularSpeed>.08 || !Double.isFinite(magnitude) || magnitude<0) {
             clear();
             return;
@@ -35,7 +50,7 @@ final class InertialBias {
         // Buffer samples only while a quiet GNSS window can still be completed.
         // Allow one reporting gap plus the maximum acceptable delivery delay.
         // Motion after calibration still uses a valid correction.
-        if (magnitude>.12 || lastQuietFix==null || time-lastQuietFix.elapsed>2*MAX_GPS_GAP) {
+        if (magnitude>.12 || !beforePress && (lastQuietFix==null || time-lastQuietFix.elapsed>2*MAX_GPS_GAP)) {
             samples.clear();
             return;
         }
@@ -59,11 +74,11 @@ final class InertialBias {
                 || Selector.distanceMeters(firstQuietFix.latitude,firstQuietFix.longitude,fix.latitude,fix.longitude)
                         >firstQuietFix.accuracy+fix.accuracy) firstQuietFix=fix;
         lastQuietFix=fix;
-        if (fix.elapsed-firstQuietFix.elapsed>=WINDOW) fit(fix.elapsed);
+        if (fix.elapsed-firstQuietFix.elapsed>=WINDOW) fit(fix.elapsed,WINDOW);
     }
 
-    private void fit(long end) {
-        long start=end-WINDOW, middle=start+WINDOW/2, first=0,last=0;
+    private void fit(long end,long window) {
+        long start=end-window, middle=start+window/2, first=0,last=0;
         int count=0, firstHalfCount=0;
         double east=0,north=0,sumSquares=0,firstHalfEast=0,firstHalfNorth=0;
         for (Sample sample:samples) {
@@ -111,5 +126,36 @@ final class InertialBias {
         pose=null;
         lastSample=0;
         calibratedAt=0;
+    }
+
+    static final class Calibration {
+        final double east,north;
+        final float[] pose;
+        private Calibration(double e,double n,float[] orientation) {
+            east=e; north=n; pose=orientation.clone();
+        }
+    }
+
+    // Use a dedicated buffer in magnetic coordinates, independent of the active navigation bias.
+    void observeBeforeAlignment(long time,double east,double north,double magnitude,double spin,float[] orientation) {
+        sample(time,east,north,magnitude,spin,orientation,true);
+    }
+
+    Calibration beforeAlignment(long now,double declination) {
+        if (lastSample<=0 || now<lastSample || now-lastSample>MAX_SAMPLE_GAP || pose==null
+                || !Double.isFinite(declination)) return null;
+        calibratedAt=0;
+        fit(lastSample,3*SECOND);
+        if (calibratedAt!=lastSample) return null;
+        double angle=Math.toRadians(declination), c=Math.cos(angle),s=Math.sin(angle);
+        return new Calibration(eastBias*c+northBias*s,-eastBias*s+northBias*c,pose);
+    }
+
+    void seed(Calibration calibration,long now) {
+        clear();
+        eastBias=calibration.east;
+        northBias=calibration.north;
+        pose=calibration.pose.clone();
+        lastSample=calibratedAt=now;
     }
 }

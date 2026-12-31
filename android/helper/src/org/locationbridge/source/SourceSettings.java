@@ -24,9 +24,13 @@ final class SourceSettings {
         return SourcePreferences.parse(p.getString("preferred",""),p.getInt("rejected",0));
     }
 
-    private static void save(Context context,SourcePreferences value) {
+    static boolean fixedMount(Context context) {
+        return context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getBoolean("fixed_mount",true);
+    }
+    private static void save(Context context,SourcePreferences value,boolean fixed) {
         context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-                .putString("preferred",value.preferred).putInt("rejected",value.rejectionMask()).apply();
+                .putString("preferred",value.preferred).putInt("rejected",value.rejectionMask())
+                .putBoolean("fixed_mount",fixed).apply();
         LocationService service=LocationService.instance;
         if (service!=null) service.setSourcePreferences(value);
     }
@@ -62,7 +66,7 @@ final class SourceSettings {
         int pad=Math.round(16*context.getResources().getDisplayMetrics().density);
         layout.setPadding(pad,0,pad,pad);
         TextView help=new TextView(themed);
-        help.setText(DashboardText.get("可优先使用一个来源，失效时自动切换。拒选 GNSS 后，INS 无法重新对准。使用 INS 需开启惯性推算，拒选 INS 仅停止输出。"));
+        help.setText(DashboardText.get("可优先使用一个来源，失效时自动切换。拒选 GNSS 后将停止卫星校准。使用 INS 需开启惯性推算，拒选 INS 仅停止输出。"));
         layout.addView(help);
 
         SourcePreferences[] draft={load(context)};
@@ -101,11 +105,19 @@ final class SourceSettings {
             layout.addView(group,LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
         }
         update.run();
+        android.widget.Switch mount=new android.widget.Switch(themed);
+        mount.setText(DashboardText.get("固定安装增强"));
+        mount.setChecked(fixedMount(context));
+        mount.setPadding(0,pad,0,pad/2);
+        layout.addView(mount,LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
+        TextView explanation=new TextView(themed);
+        explanation.setText(DashboardText.get("固定手机时增强加减速与转弯响应。手持时请关闭，以免把手机转动当成转弯。"));
+        layout.addView(explanation);
         android.widget.ScrollView scroll=new android.widget.ScrollView(themed);
         scroll.addView(layout);
         AlertDialog dialog=new AlertDialog.Builder(themed).setTitle(title()).setView(scroll)
                 .setPositiveButton(DashboardText.get("确定"),(d,w)->{
-                    save(context,draft[0]);
+                    save(context,draft[0],mount.isChecked());
                     refresh.run();
                 })
                 .setNegativeButton(DashboardText.get("取消"),null)

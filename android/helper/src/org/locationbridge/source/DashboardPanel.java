@@ -17,14 +17,18 @@ abstract class DashboardPanel extends LinearLayout {
         this.actions=actions;
         setOrientation(VERTICAL);
     }
-    abstract void render(JSONObject snapshot,boolean permission,boolean enabled,JSONObject report);
+    abstract void render(JSONObject snapshot,boolean permission,boolean enabled,JSONObject report,String failure);
     abstract void pairing(String message);
     abstract void recording(boolean active);
-    abstract void fault(String message);
     final void commandStatus(JSONObject status){ commandStatus=status; }
+    static String referenceNote(JSONObject position) {
+        return DashboardText.get("initial_rest_assumed".equals(str(position,"initial_rest_state",""))
+                ? "参考对准 · 暂按静止" : "参考对准 · 初速假定为零");
+    }
     final int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
 
     final boolean showingCommand(){return showingCommand;}
+    final long commandTime(){return commandStatus==null?0:commandStatus.optLong("issued_elapsed_ms");}
     private static void showMessage(TextView view,String message){
         view.setText(message);
         view.setVisibility(message.isEmpty()?GONE:VISIBLE);
@@ -38,7 +42,7 @@ abstract class DashboardPanel extends LinearLayout {
         String commandState=str(commandStatus,"state","none");
         String commandError=str(commandStatus,"error","");
         TargetPickerText.Key stopError=TermuxLaunchSlots.stopErrorText(commandError);
-        long issued=commandStatus==null?0:commandStatus.optLong("issued_elapsed_ms");
+        long issued=commandTime();
         boolean history = report != null && !report.isNull("report_age_ms");
         long reportSent = history ? report.optLong("sent_elapsed_ms") : 0;
         showingCommand=!commandState.equals("none") && TermuxLaunchState.showCommand(issued,reportSent,
@@ -58,14 +62,14 @@ abstract class DashboardPanel extends LinearLayout {
         if(test!=null) {
             bridgeHeading.setText(LinkTestText.result(Language.code(),test.optString("result"),test.optInt("confirmed"),test.optInt("total"))+via);
             if(fresh && "passed".equals(test.optString("result")) && !cleanupWarning(report)) bridgeHeading.setTextColor(goodColor);
-            showMessage(bridgeDetails,cleanupWarning(report) ? Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看")
+            showMessage(bridgeDetails,cleanupWarning(report) ? Language.tr("请在 Termux 核对模拟位置清除结果")
                     : fresh && "passed".equals(test.optString("result")) ? TargetPickerText.get(Language.code(),TargetPickerText.Key.CHECK_LOCATION) : "");
             return;
         }
         if(!fresh){
             bridgeHeading.setText(history?(phase.equals("stopped")?Language.tr("设备连接：上次连接已结束"):Language.tr("设备连接：连接状态未知"))+via:Language.tr("设备连接：尚未收到状态"));
             if (cleanupWarning(report))
-                showMessage(bridgeDetails,Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看"));
+                showMessage(bridgeDetails,Language.tr("请在 Termux 核对模拟位置清除结果"));
             else if (history && !phase.equals("stopped"))
                 showMessage(bridgeDetails,Language.tr("连接状态未更新，请在 Termux 中查看"));
             else showMessage(bridgeDetails,"");
@@ -91,7 +95,7 @@ abstract class DashboardPanel extends LinearLayout {
         if(phase.equals("connected") && (total==0 || online==total) && "none".equals(str(report,"issue","none")) && !cleanupWarning(report)) bridgeHeading.setTextColor(goodColor);
         String issue=str(report,"issue","none"),worker=str(report,"worker_state","unknown");
         String detail;
-        if(cleanupWarning(report)) detail=Language.tr("尚未确认模拟位置已清除，请在 Termux 中查看");
+        if(cleanupWarning(report)) detail=Language.tr("请在 Termux 核对模拟位置清除结果");
         else if(issue.equals("waiting_usb")) detail=Language.tr("请在手机弹窗中允许访问 USB 设备");
         else if(issue.equals("usb_missing")) detail=Language.tr("请检查数据线，并在手机上启用 OTG");
         else if(issue.equals("usb_role")) detail=Language.tr("正在检查并纠正 USB 主机角色");

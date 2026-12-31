@@ -38,6 +38,13 @@ class FixValidationTests(unittest.TestCase):
     def check(self, value=None, now=105):
         return worker.validate_fix(self.fix if value is None else value, 'run', 'gps', now)
 
+    def test_withdrawn_sequence_and_invalid_boundaries_are_not_sendable(self):
+        self.assertIsNotNone(self.check(dict(self.fix, revoked_through=3)))
+        for boundary in (4, 5, -1, False, 2.5, None):
+            with self.subTest(boundary=boundary):
+                self.assertIsNone(self.check(dict(self.fix, revoked_through=boundary)))
+        self.assertIsNone(self.check(dict(self.fix, unavailable=True)))
+
     def test_inertial_independent_deadlines_and_metadata(self):
         fix=dict(self.fix,source='inertial',accuracy_m=20,accuracy_kind='model_estimate',
                  anchor_source='gps',anchor_elapsed_realtime_nanos=98_000_000_000,
@@ -73,6 +80,35 @@ class FixValidationTests(unittest.TestCase):
                        {'prediction_age_ms': 1000}):
             self.assertIsNone(worker.validate_fix(dict(fix, **change), 'run', 'fusion', 100.2))
         self.assertIsNone(worker.validate_fix(fix, 'run', 'fusion', 100.6))
+
+    def test_reference_anchor_and_gps_metadata_are_distinct(self):
+        fix = dict(self.fix, source='inertial', accuracy_kind='model_estimate',
+                   anchor_source='reference', anchor_kind='align_on_ref', zero_speed_assumed=True,
+                   elapsed_realtime_nanos=100_000_000_000, anchor_elapsed_realtime_nanos=99_999_000_000,
+                   prediction_age_ms=1, manual_ins_priority=True,
+                   received_monotonic=100.1, age_at_receive_ms=100)
+        self.assertIsNotNone(worker.validate_fix(fix, 'run', 'fusion', 100.2))
+        automatic = fix.copy()
+        del automatic['manual_ins_priority']
+        self.assertIsNotNone(worker.validate_fix(automatic, 'run', 'fusion', 100.2))
+        for change in ({'prediction_age_ms': 2},
+                       {'accuracy_kind': 'measurement'}, {'anchor_kind': 'gps'},
+                       {'zero_speed_assumed': 1}, {'zero_speed_assumed': False},
+                       {'anchor_source': 'gps'}, {'anchor_source': 'fused'}):
+            with self.subTest(change=change):
+                self.assertIsNone(worker.validate_fix(dict(fix, **change), 'run', 'fusion', 100.2))
+        for key in ('anchor_kind', 'zero_speed_assumed'):
+            missing = dict(fix)
+            del missing[key]
+            self.assertIsNone(worker.validate_fix(missing, 'run', 'fusion', 100.2))
+        self.assertIsNone(worker.validate_fix(fix, 'run', 'fusion', 100.501))
+        gps = dict(fix, anchor_source='gps')
+        del gps['anchor_kind'], gps['zero_speed_assumed']
+        self.assertIsNotNone(worker.validate_fix(gps, 'run', 'fusion', 100.2))
+        for key, flag in (('anchor_kind', 'align_on_ref'), ('zero_speed_assumed', True),
+                          ('anchor_kind', None), ('zero_speed_assumed', False)):
+            with self.subTest(key=key, flag=flag):
+                self.assertIsNone(worker.validate_fix(dict(gps, **{key: flag}), 'run', 'fusion', 100.2))
 
     def test_hybrid_source_restrictions(self):
         gps = dict(self.fix, source='gps')
@@ -122,6 +158,42 @@ class FixValidationTests(unittest.TestCase):
             self.assertEqual(write.call_count, 2)
             status.write(clear_pending=False)
             self.assertEqual(write.call_count, 3)
+
+    def test_ins_telemetry_is_coalesced_without_delaying_withdrawal(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d, patch.object(worker, 'elapsed_time') as clock:
+            clock.return_value=10.0
+            status=worker.Status(Path(d),'run')
+            status.write(connected=True,state='running',last_source='inertial',last_sequence=1)
+            clock.return_value=10.1
+            status.write(state='running',last_sequence=2,last_accuracy_m=12)
+            self.assertEqual(worker.read_json(status.path)['last_sequence'],1)
+            clock.return_value=10.21
+            status.write(state='running')
+            self.assertEqual(worker.read_json(status.path)['last_sequence'],2)
+            clock.return_value=10.22
+            status.write(last_sequence=3)
+            status.write(state='stale')
+            saved=worker.read_json(status.path)
+            self.assertEqual((saved['state'],saved['last_sequence']),('stale',3))
+            status.write(connected=False,state='error',last_error='ClearUnconfirmed')
+            self.assertEqual(worker.read_json(status.path)['last_error'],'ClearUnconfirmed')
+
+    def test_worker_durability_on_control_changes_only(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d, patch.object(worker, 'elapsed_time') as clock, \
+                patch.object(worker.os,'fsync',wraps=worker.os.fsync) as fsync:
+            clock.return_value=1
+            status=worker.Status(Path(d),'run')
+            status.write(state='running',last_source='gps',last_sequence=1)
+            fsync.reset_mock()
+            for i in range(2,8):
+                clock.return_value=i
+                status.write(last_sequence=i,last_sample_monotonic=i-.1)
+                self.assertEqual(worker.read_json(status.path)['last_sequence'],i)
+            self.assertEqual(fsync.call_count,0)
+            status.write(clear_pending=False,state='stopped')
+            self.assertGreater(fsync.call_count,0)
 
     def test_read_fix_distinguishes_missing_and_malformed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -333,7 +405,19 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_expired_ins_send_keeps_previous_gps_metadata(self):
         await self.exercise_expired_send(previous_gps=True)
 
-    async def exercise_expired_send(self, *, previous_gps):
+    async def test_revocation_interrupts_a_slow_gps_send_and_clears(self):
+        await self.exercise_expired_send(previous_gps=False, during_send='revoke')
+
+    async def test_revocation_at_return_cannot_publish_running(self):
+        await self.exercise_expired_send(previous_gps=False, during_send='at_return')
+
+    async def test_new_fix_preserves_missed_revocation(self):
+        await self.exercise_expired_send(previous_gps=False, during_send='replaced')
+
+    async def test_ordinary_new_sample_does_not_cancel_active_send(self):
+        await self.exercise_expired_send(previous_gps=False, during_send='continuous')
+
+    async def exercise_expired_send(self, *, previous_gps, during_send=None):
         import asyncio
         import fcntl
         import sys
@@ -376,8 +460,26 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 if previous_gps and lat == 3:
                     events.append('gps')
                     return
+                if lat == 5:
+                    events.append('next')
+                    (directory/'stop.json').write_text(json.dumps({'run_id':'run'}))
+                    return
                 events.append('set')
-                try: await asyncio.sleep(2)
+                try:
+                    if during_send:
+                        path = directory / 'fix.json'
+                        original = worker.read_json(path)
+                        if during_send != 'continuous':
+                            worker.atomic_json(path, dict(run_id='run',unavailable=True,reason='no_fresh_sample'))
+                        if during_send in ('continuous','replaced'):
+                            replacement = dict(original, sequence=2, latitude=5)
+                            if during_send == 'replaced':
+                                replacement['revoked_through'] = 1
+                            worker.atomic_json(path, replacement)
+                        if during_send != 'revoke':
+                            return
+                    await asyncio.sleep(2)
+                    events.append('slow_send_completed')
                 finally: events.append('set_finished')
         userspace.UserspaceRsdTunnel=Tunnel
         tunnel=modules['pymobiledevice3.remote.tunnel_service']
@@ -405,6 +507,11 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(.01)
                 now=worker.elapsed_time()
+                if during_send:
+                    worker.atomic_json(directory/'fix.json',dict(run_id='run', sequence=1,
+                        source='gps',latitude=1,longitude=2,accuracy_m=10,
+                        received_monotonic=now,age_at_receive_ms=0))
+                    return
                 ns=int(now*1e9)
                 sample=dict(sequence=1,source='inertial',latitude=1,longitude=2,
                     accuracy_m=20,accuracy_kind='model_estimate',anchor_source='gps',coordinate_system='WGS84',
@@ -428,6 +535,11 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(asyncio.gather(worker.run_worker(args),provide()),5)
             self.assertIn('set',events)
             self.assertLess(events.index('set_finished'),len(events)-1)
+            if during_send=='continuous':
+                self.assertEqual(events, ['clear','set','set_finished','next','clear',(2,'gps')])
+                return
+            self.assertNotIn('slow_send_completed',events)
+            self.assertNotIn('next',events)
             self.assertEqual(events[-2:], ['clear', (0, 'gps') if previous_gps else (None, None)])
             state = worker.read_json(directory / 'worker.state.json')
             if previous_gps:

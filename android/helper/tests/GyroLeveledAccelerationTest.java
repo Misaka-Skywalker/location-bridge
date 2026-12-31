@@ -118,7 +118,70 @@ public final class GyroLeveledAccelerationTest {
                 "future raw reading cannot stand in for a stale sample");
     }
 
+    private static void releaseAfterBraking() {
+        Sensors sensors=new Sensors();
+        sensors.align();
+        GyroLeveledAcceleration.Observation sample=null;
+        for (int i=0;i<40;i++)
+            sample=sensors.sample(new float[]{0,-2,G},pitch(Math.atan2(-1.9,G)),0,-.1);
+        check(sample!=null,"braking confirmed before release");
+        // Raw force has returned to its initial vertical, but the platform
+        // keeps reporting the opposite acceleration while its tilt estimate settles.
+        double drift=0;
+        for (int i=0;i<40;i++) {
+            double tail=1.5*Math.exp(-i*.05/.5);
+            sample=sensors.sample(QUIET,pitch(-Math.asin(tail/G)),0,tail);
+            drift+=.05*(sample==null?tail:sample.north);
+        }
+        check(Math.abs(drift)<.1,"do not integrate a false post-braking tail: "+drift);
+        check(sensors.sample(QUIET,pitch(0),0,0)==null,"return to vendor when aligned");
+        sensors=new Sensors();
+        sensors.align();
+        check(sensors.sample(QUIET,pitch(-.1),0,1)==null,"no tail suppression before corroborated braking");
+    }
+
+    private static void singleMiss() {
+        Sensors sensors=new Sensors();
+        sensors.align();
+        float[] raw={0,1.5f,G}, tilt=pitch(Math.atan2(1.4,G));
+        for (int i=0;i<20;i++) sensors.sample(raw,tilt,0,.1);
+        check(sensors.sample(null,tilt,0,.1)==null,"no reuse of old force");
+        check(sensors.sample(raw,tilt,0,.1)!=null,"gyro covers one missing raw frame");
+        for (int i=0;i<4;i++) check(sensors.sample(null,tilt,0,.1)==null,"gap");
+        check(sensors.sample(raw,tilt,0,.1)==null,"a longer gap still requires realignment");
+    }
+    private static int asynchronousRawAndGyro(double acceleration,long referenceAge) {
+        MotionOrientationHistory orientation=new MotionOrientationHistory();
+        GyroLeveledAcceleration level=new GyroLeveledAcceleration();
+        level.alignedAt(START-referenceAge);
+        int recovered=0,stale=0;
+        for (int i=0;i<300;i++) {
+            long time=START+i*10_000_000L;
+            boolean moving=i>=120;
+            if (i%6==0) {
+                orientation.addGyroscope(time,new float[]{0,0,0},10);
+                orientation.add(time,pitch(moving?Math.atan2(acceleration-.1,G):0));
+                level.addRaw(time,moving?new float[]{0,(float)acceleration,G}:QUIET,16);
+            }
+            if (i%5==0) {
+                GyroLeveledAcceleration.Observation sample=level.estimate(time,0,moving?.1:0,moving?.1:0,0,orientation);
+                if (sample!=null) {
+                    if (i%6>4) stale++;
+                    if (sample.north>acceleration-.05) recovered++;
+                }
+            }
+        }
+        check(stale==0,"no stale force samples");
+        return recovered;
+    }
+
     public static void main(String[] args) {
+        check(asynchronousRawAndGyro(1.5,0)>=15,"recover a sustained acceleration despite staggered callbacks");
+        check(asynchronousRawAndGyro(.3,0)==0,"small low-rate tilt residual cannot establish a force correction");
+        check(asynchronousRawAndGyro(1.5,30*Selector.SECOND)==0,
+                "do not bridge sparse force after independent alignment ages out");
+        singleMiss();
+        releaseAfterBraking();
         braking();
         fallbacks();
         rotatingWithDelayedRawSample();

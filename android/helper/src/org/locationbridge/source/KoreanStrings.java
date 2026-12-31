@@ -153,7 +153,7 @@ final class KoreanStrings {
         strings.put("已结束", "종료됨");
         strings.put("连接异常", "연결 오류");
         strings.put("状态未知", "상태 알 수 없음");
-        strings.put("尚未确认模拟位置已清除，请在 Termux 中查看", "모의 위치 해제가 확인되지 않았습니다. Termux에서 확인하세요");
+        strings.put("请在 Termux 核对模拟位置清除结果", "Termux에서 모의 위치 해제 결과를 확인하세요.");
         strings.put("请在手机弹窗中允许访问 USB 设备", "휴대전화 팝업에서 USB 기기 접근을 허용하세요");
         strings.put("请检查数据线，并在手机上启用 OTG", "케이블을 확인하고 휴대전화에서 OTG를 활성화하세요");
         strings.put("正在检查并纠正 USB 主机角色", "USB 호스트 역할 확인 및 수정 중");

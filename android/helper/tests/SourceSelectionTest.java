@@ -203,7 +203,23 @@ public final class SourceSelectionTest {
                 "new alignment is eligible");
     }
 
+    private static void distantStandbyAfterExpiry() {
+        for (String source:new String[]{"network","fused"}) {
+            NativeLocationPolicy policy=new NativeLocationPolicy();
+            check(policy.offer(fix("gps",0,5,T),T,null,0,.1,0,1),"initial stationary GNSS");
+            for (int i=9;i<=13;i++) {
+                long now=T+i*S;
+                check(!policy.offer(fix(source,62000,17,now),now),"repetition cannot replace GNSS");
+                if (i>10) check(policy.selected(now)==null,"remote standby remains blocked");
+            }
+            long now=T+14*S;
+            Selector.Fix near=fix(source,20,17,now);
+            check(policy.offer(near,now) && policy.selected(now)==near,"reachable standby stays available");
+        }
+    }
+
     public static void main(String[] args) {
+        distantStandbyAfterExpiry();
         standbyWhileInsStale();
         lateInsAndReacquisition();
         overrideDuringHandover();

@@ -8,7 +8,28 @@ final class DashboardCatalog {
     private static final Map<String, String[]> TEXT = new HashMap<>();
 
     static {
+        add("固定安装增强","Fixed-mount assistance","固定時の補正強化","고정 장착 보조","Усиление при фиксации","Asistencia con soporte fijo");
+        add("固定手机时增强加减速与转弯响应。手持时请关闭，以免把手机转动当成转弯。",
+                "Improves response to acceleration, braking and turns when mounted. Turn off for handheld use. Phone rotation may be mistaken for a turn.",
+                "固定時に加減速と旋回への応答を強めます。端末の回転を旋回と誤認しないよう、手持ちではオフにしてください。",
+                "고정 시 가감속과 회전에 더 빠르게 반응합니다. 휴대폰 회전을 이동 방향 변화로 오인할 수 있어 손에 들 때는 꺼 주세요.",
+                "Улучшает реакцию на разгон, торможение и повороты. Отключите, если держите телефон в руке: его вращение может быть принято за поворот.",
+                "Mejora la respuesta a aceleraciones, frenadas y giros. Desactiva esta opción si llevas el teléfono en la mano para no confundir su rotación con un giro.");
         TEXT.put("专业模式", new String[]{"Pro 模式", "Pro", "Pro", "Pro", "Pro", "Pro"});
+        add("等待 GNSS 或参考对准", "Waiting for GNSS or ALIGN ON REF", "GNSS または基準位置での整列待ち", "GNSS 또는 기준 정렬 대기", "Ожидание GNSS или выставки REF", "Esperando GNSS o alineación REF");
+        add("参考位置对准", "Align on reference", "基準位置で整列", "기준 위치 정렬", "Выставка по точке", "Alinear con referencia");
+        add("参考对准 · 暂按静止", "REF · assuming rest", "REF · 静止と仮定", "REF · 정지 가정", "REF · допущение покоя", "REF · reposo supuesto");
+        add("参考对准 · 初速假定为零", "REF · initial speed assumed zero", "REF · 初速ゼロと仮定", "REF · 초기 속도 0 가정", "REF · начальная скорость принята за ноль", "REF · velocidad inicial supuesta cero");
+        add("距参考对准", "Time since REF alignment", "REF 整列からの時間", "REF 정렬 후 경과 시간", "Время с выставки REF", "Tiempo desde la alineación REF");
+        add("参考位置", "Reference position", "基準位置", "기준 위치", "Опорная позиция", "Posición de referencia");
+        add("请先启动定位并启用惯性推算", "Start location tracking and enable INS. Allow INS in Location source.", "測位と INS を開始し、測位元で INS を許可してください。", "위치와 INS를 켜고 위치 소스에서 INS를 허용하세요.", "Включите геолокацию и ИНС. Разрешите ИНС в источниках.", "Activa la ubicación y la INS. Permite INS entre las fuentes.");
+        add("请检查坐标和传感器状态", "Check coordinates, reference age and sensor status.", "座標と基準時刻、センサーを確認してください。", "좌표, 기준 시간 및 센서 상태를 확인하세요.", "Проверьте координаты, давность точки и датчики.", "Comprueba las coordenadas, la antigüedad de la referencia y los sensores.");
+        add("手动输入", "Manual entry", "手動入力", "직접 입력", "Ввод вручную", "Entrada manual");
+        add(AlignmentInput.INSTRUCTIONS, "Keep still for 3 seconds. Confirm or enter signed decimal degrees. ALIGN sets initial ground speed to zero and replaces the current INS estimate. Drift can grow quickly.",
+                "3 秒間静止し、十進法の座標を確認または入力します。対地速度ゼロで現在の INS を再設定します。誤差が急増する場合があります。",
+                "3초간 정지한 뒤 십진수 좌표를 확인하거나 입력하세요. 초기 지상 속도를 0으로 가정해 INS를 재설정합니다. 오차가 빠르게 커질 수 있습니다.",
+                "Не двигайтесь 3 с. Проверьте или введите координаты в десятичных градусах. ИНС начнёт заново с нулевой путевой скоростью. Ошибка может быстро расти.",
+                "No te muevas durante 3 s. Confirma o introduce grados decimales con signo. La INS se reinicia con velocidad inicial cero. La deriva puede crecer rápidamente.");
         add("普通模式", "Standard", "標準", "일반", "Обычный", "Estándar");
         add("界面模式", "Display mode", "表示モード", "화면 모드", "Режим экрана", "Modo de pantalla");
         add("手机定位", "Phone location", "この端末の位置", "휴대전화 위치", "Геолокация телефона", "Ubicación del teléfono");
@@ -30,7 +51,7 @@ final class DashboardCatalog {
         add("确定", "OK", "OK", "확인", "ОК", "Aceptar");
         add("取消", "Cancel", "キャンセル", "취소", "Отмена", "Cancelar");
         add("至少保留一个来源", "Keep at least one source available", "少なくとも一つの提供元を残してください", "소스를 하나 이상 유지하세요", "Оставьте хотя бы один источник", "Mantén al menos una fuente disponible");
-        add("可优先使用一个来源，失效时自动切换。拒选 GNSS 后，INS 无法重新对准。使用 INS 需开启惯性推算，拒选 INS 仅停止输出。", "Preference applies only when the source is available. Rejecting GNSS prevents new INS alignment. INS also requires its main switch to be on. Rejecting INS only prevents its publication.", "優先は提供元が利用可能な場合のみ適用されます。GNSS を拒否すると新しい INS アライメントができません。INS のメインスイッチもオンにする必要があります。INS の拒否は配信のみを停止します。", "우선 설정은 소스를 사용할 수 있을 때만 적용됩니다. GNSS를 거부하면 새 INS 정렬이 중지됩니다. INS의 주 스위치도 켜야 합니다. INS 거부는 출력만 중지합니다.", "Приоритет действует только для доступного источника. Отклонение GNSS запрещает новую начальную выставку INS. Основной переключатель INS должен быть включён. Отклонение INS запрещает только выдачу данных.", "La preferencia solo se aplica si la fuente está disponible. Rechazar GNSS impide una nueva alineación INS. El interruptor principal de INS también debe estar activado. Rechazar INS solo impide publicar su salida.");
+        add("可优先使用一个来源，失效时自动切换。拒选 GNSS 后将停止卫星校准。使用 INS 需开启惯性推算，拒选 INS 仅停止输出。", "Preference applies only when the source is available. Rejecting GNSS stops GPS alignment. INS also requires its main switch to be on. Rejecting INS only prevents its publication.", "優先は提供元が利用可能な場合のみ適用されます。GNSS を拒否すると GNSS による校正は停止します。INS のメインスイッチもオンにする必要があります。INS の拒否は配信のみを停止します。", "우선 설정은 소스를 사용할 수 있을 때만 적용됩니다. GNSS를 거부하면 GNSS 보정이 중지됩니다. INS의 주 스위치도 켜야 합니다. INS 거부는 출력만 중지합니다.", "Приоритет действует только для доступного источника. При отключении GNSS прекращаются коррекции по GNSS. Основной переключатель INS должен быть включён. Отклонение INS запрещает только выдачу данных.", "La preferencia solo se aplica si la fuente está disponible. Rechazar GNSS desactiva la alineación por GNSS. El interruptor principal de INS también debe estar activado. Rechazar INS solo impide publicar su salida.");
         add("已拒选", "EXCLUDED", "除外済み", "제외됨", "ИСКЛЮЧЁН", "EXCLUIDA");
         add("航迹冲突", "CONFLICT", "航跡不一致", "항적 불일치", "РАСХОЖД.", "CONFLICTO");
         reuseJaKo("水平精度", "Horizontal accuracy", "Точность по горизонтали", "Precisión horizontal");

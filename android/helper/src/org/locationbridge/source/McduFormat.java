@@ -14,6 +14,9 @@ final class McduFormat {
         return String.format(Locale.ROOT,latitude?"%02d°%02d.%02d%c":"%03d°%02d.%02d%c",
                 total/6000,total/100%60,total%100,hemi);
     }
+    static boolean trackAvailable(double speed,boolean disputed) {
+        return !disputed && Double.isFinite(speed) && speed>.2;
+    }
     static String speed(double mps) {
         if(!Double.isFinite(mps) || mps<0) return NONE;
         return String.format(Locale.ROOT,"%.1fKT",mps*3600/1852);
