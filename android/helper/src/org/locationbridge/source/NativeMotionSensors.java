@@ -15,7 +15,7 @@ final class NativeMotionSensors implements SensorEventListener {
     interface Listener {
         void onSample(long elapsedNanos, double eastMps2, double northMps2,
                       double magnitudeMps2, double angularSpeedRadPerSecond, float[] calibrationPose,
-                      double[] turnRates, boolean leveledRaw, float[] restPose);
+                      double[] turnRates, boolean leveledRaw, float[] restPose,double force);
         void onInvalidated(String reason);
     }
     interface LogSink { void offer(String line); }
@@ -354,12 +354,14 @@ final class NativeMotionSensors implements SensorEventListener {
             }
             double[] horizontal=MotionTransform.horizontal(current,input,d);
             double magnitude=Math.hypot(Math.hypot(input[0],input[1]),input[2]);
+            double force;
             GyroLeveledAcceleration.Observation recovered;
             synchronized(lock) {
                 // The standard rotation already passed the attitude quality gates.
                 // An unknown heading error still permits gravity leveling.
                 recovered=levelingRawRegistered
                         ? gyroLevel.estimate(t,horizontal[0],horizontal[1],magnitude,d,orientations) : null;
+                force=levelingRawRegistered?gyroLevel.specificForceAt(t):Double.NaN;
                 gyroLevelActive=recovered!=null;
                 if (gyroLevelActive) { gyroLevelSamples++; gyroLevelLast=t; }
                 samples++; state="active";
@@ -367,8 +369,8 @@ final class NativeMotionSensors implements SensorEventListener {
             float[] pose=calibrationSupported?current:null;
             float[] restPose=restSupported?current:null;
             if (recovered!=null) listener.onSample(t,recovered.east,recovered.north,recovered.magnitude,
-                    angularSpeed,pose,rates,true,restPose);
-            else listener.onSample(t,horizontal[0],horizontal[1],magnitude,angularSpeed,pose,rates,false,restPose);
+                    angularSpeed,pose,rates,true,restPose,force);
+            else listener.onSample(t,horizontal[0],horizontal[1],magnitude,angularSpeed,pose,rates,false,restPose,force);
         } catch (IllegalArgumentException ex) { invalidate("invalid_acceleration"); }
     }
     double uncertaintyGrowthScale() {

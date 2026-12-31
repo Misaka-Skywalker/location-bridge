@@ -10,17 +10,25 @@ import android.location.GnssMeasurementRequest;
 import android.location.GnssMeasurementsEvent;
 import android.location.GnssStatus;
 import android.location.LocationManager;
+import android.location.OnNmeaMessageListener;
 import android.os.Build;
 import android.os.SystemClock;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Bounded diagnostics only; never produces or alters a position. */
+/** Bounded GNSS diagnostics and a velocity-only NMEA handoff. */
 final class NativeGnssMonitor {
     private final Context context;
     private final LocationManager manager;
     private final Object lock = new Object();
-    private GnssDispatch executor;
+    private static final long MAX_NMEA_CLOCK_AGE=30*60*Selector.SECOND;
+    private GnssDispatch executor,nmeaExecutor;
+    private final GnssRetry nmeaRetry=new GnssRetry();
+    private final NmeaMotionConfirm nmeaConfirm=new NmeaMotionConfirm();
+    private boolean nmeaRequested,nmeaRegistered;
+    private long nmeaEpoch,nmeaClockUtc,nmeaClockElapsed;
+    private OnNmeaMessageListener nmeaListener;
+    private NmeaMotionConfirm.Velocity nmeaVelocity;
     private final GnssRetry statusRetry = new GnssRetry(), measurementRetry = new GnssRetry();
     private String measurementTimeBasis;
     private GnssStatus.Callback statusCallback;
@@ -53,6 +61,7 @@ final class NativeGnssMonitor {
 
     private void unregisterLocked() {
         ++epoch;
+        stopNmeaLocked();
         if (manager != null) {
             try { if (statusCallback != null) manager.unregisterGnssStatusCallback(statusCallback); } catch (RuntimeException ignored) { }
             try { if (measurementCallback != null) manager.unregisterGnssMeasurementsCallback(measurementCallback); } catch (RuntimeException ignored) { }
@@ -80,6 +89,7 @@ final class NativeGnssMonitor {
             java.util.List<android.location.GnssAntennaInfo> antennas = manager.getGnssAntennaInfos();
             antennaCount = antennas == null ? null : Math.min(antennas.size(), 256);
         } catch (RuntimeException e) { measurementsCap = antennaCap = null; antennaCount = null; }
+        refreshNmeaLocked();
         if (statusCallback == null) {
         final long generation = ++epoch;
         final GnssDispatch dispatch = executor;
@@ -156,6 +166,101 @@ final class NativeGnssMonitor {
         if (status == null && measurementTime == 0) state = statusRegistered || measurementRegistered ? "waiting" : "error";
     }
 
+    void setNmeaRequested(boolean requested) {
+        synchronized (lock) {
+            if (nmeaRequested==requested) return;
+            nmeaRequested=requested;
+            if (!requested) stopNmeaLocked();
+        }
+    }
+
+    void resetNmeaClock() {
+        synchronized (lock) { resetNmeaClockLocked(); }
+    }
+
+    void discardNmeaThrough(long now) {
+        synchronized (lock) {
+            nmeaVelocity=null;
+            nmeaConfirm.discardThrough(now);
+        }
+    }
+
+    private void resetNmeaClockLocked() {
+        nmeaClockUtc=nmeaClockElapsed=0;
+        nmeaVelocity=null;
+        nmeaConfirm.reset();
+    }
+
+    private void stopNmeaLocked() {
+        ++nmeaEpoch;
+        if (manager!=null && nmeaListener!=null) {
+            try { manager.removeNmeaListener(nmeaListener); } catch (RuntimeException ignored) { }
+        }
+        if (nmeaExecutor!=null) nmeaExecutor.close();
+        nmeaExecutor=null;
+        nmeaListener=null;
+        nmeaRegistered=false;
+        nmeaRetry.succeeded();
+        resetNmeaClockLocked();
+    }
+
+    void observeNmeaClock(long utc,long elapsed,long now) {
+        synchronized (lock) {
+            long wall=System.currentTimeMillis();
+            if (!running || !nmeaRequested || !NmeaMotionSentence.validEpoch(utc)
+                    || elapsed<=nmeaClockElapsed || elapsed<=0 || now<elapsed
+                    || now-elapsed>1_500_000_000L
+                    || !NmeaMotionSentence.validEpoch(wall) || Math.abs(wall-utc)>3000) return;
+            if (nmeaClockElapsed>0 && Math.abs((utc-nmeaClockUtc)-(elapsed-nmeaClockElapsed)/1_000_000L)>150) {
+                nmeaVelocity=null;
+                nmeaConfirm.reset();
+            }
+            nmeaClockUtc=utc;
+            nmeaClockElapsed=elapsed;
+        }
+    }
+
+    NmeaMotionConfirm.Velocity takeNmeaVelocity(long throughNanos,long now) {
+        synchronized (lock) {
+            if (!running || !nmeaRequested || nmeaVelocity==null) return null;
+            NmeaMotionConfirm.Velocity result=nmeaVelocity;
+            if (!result.fresh(now)) { nmeaVelocity=null; return null; }
+            if (result.measuredNanos>throughNanos) return null;
+            nmeaVelocity=null; // Each confirmed epoch can be used at most once.
+            return result;
+        }
+    }
+
+    private void refreshNmeaLocked() {
+        long now=SystemClock.elapsedRealtimeNanos();
+        if (!nmeaRequested || nmeaRegistered || !nmeaRetry.ready(now)) return;
+        if (nmeaListener==null) {
+            final long generation=++nmeaEpoch;
+            final GnssDispatch dispatch=new GnssDispatch(SystemClock::elapsedRealtimeNanos);
+            nmeaExecutor=dispatch;
+            nmeaListener=(message,timestamp) -> {
+                long received=dispatch.receiptNanos();
+                long current=SystemClock.elapsedRealtimeNanos();
+                synchronized (lock) {
+                    if (!running || !nmeaRequested || generation!=nmeaEpoch) return;
+                    if (nmeaClockElapsed<=0 || received<nmeaClockElapsed
+                            || received-nmeaClockElapsed>MAX_NMEA_CLOCK_AGE) {
+                        resetNmeaClockLocked();
+                        return;
+                    }
+                    long previousRevision=nmeaConfirm.confirmationRevision();
+                    long utcAtReceipt=nmeaClockUtc+(received-nmeaClockElapsed)/1_000_000L;
+                    NmeaMotionConfirm.Velocity next=nmeaConfirm.offer(message,timestamp,received,current,utcAtReceipt);
+                    if (nmeaConfirm.confirmationRevision()!=previousRevision) nmeaVelocity=null;
+                    if (next!=null) nmeaVelocity=next;
+                }
+            };
+        }
+        try { nmeaRegistered=manager.addNmeaListener(nmeaExecutor,nmeaListener); }
+        catch (RuntimeException ignored) { nmeaRegistered=false; }
+        if (nmeaRegistered) nmeaRetry.succeeded(); else nmeaRetry.failed(now);
+    }
+
     JSONObject snapshot(long now) throws JSONException {
         synchronized (lock) {
             boolean freshStatus = status != null && status.fresh(now);
@@ -164,7 +269,8 @@ final class NativeGnssMonitor {
                     .put("antenna_count", nullable(antennaCount));
             JSONObject result = new JSONObject().put("state", running && state.equals("active") && !freshStatus && !freshMeasurement ? "waiting" : state)
                     .put("capabilities", capabilities).put("status_registered", statusRegistered)
-                    .put("measurements_registered", measurementRegistered).put("full_tracking_requested", requestedFull)
+                    .put("measurements_registered", measurementRegistered)
+                    .put("nmea_listener_registered", nmeaRegistered).put("full_tracking_requested", requestedFull)
                     .put("full_tracking_request_accepted", fullRequestAccepted)
                     .put("status_elapsed_realtime_nanos", freshStatus ? status.elapsed : JSONObject.NULL)
                     .put("measurement_elapsed_realtime_nanos", freshMeasurement ? measurementTime : JSONObject.NULL)

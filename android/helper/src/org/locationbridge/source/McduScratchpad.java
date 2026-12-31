@@ -12,6 +12,10 @@ final class McduScratchpad {
         this.priority=priority;
     }
 
+    void updateLink(int connected,int total,String transport,String runId) {
+        update("LINK "+connected+"/"+total+"   "+transport.toUpperCase(java.util.Locale.ROOT),runId,false);
+    }
+
     String alert(boolean rowSelected) {
         if (dismissed || !priority && (rowSelected || !entry.isEmpty())) return "";
         return message;
@@ -20,7 +24,7 @@ final class McduScratchpad {
     String entry() { return entry; }
     void write(String text) { entry=text; }
 
-    // Return true when the key belongs to the alert. Keep any underlying
+    // Return true when the key belongs to a message. Keep any underlying
     // entry or row selection so it becomes visible again on this keypress.
     boolean input(String key,boolean rowSelected) {
         if ("CLR".equals(key) || "CLEAR".equals(key)) {

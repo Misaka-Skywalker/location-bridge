@@ -48,6 +48,28 @@ public final class McduScratchpadTest {
         expect("123",pad.entry());
         pad.input("CLEAR",false);
         expect("",pad.entry());
+        pad.updateLink(1,2,"wifi","run1");
+        expect("LINK 1/2   WIFI",pad.alert(false));
+        if (!pad.input("CLR",false)) throw new AssertionError("white LINK status consumes CLR");
+        for (int i=0;i<50;i++) {
+            pad.updateLink(1,2,"wifi","run1");
+            expect("",pad.alert(false));
+        }
+        pad.updateLink(2,2,"wifi","run1");
+        expect("LINK 2/2   WIFI",pad.alert(false));
+        pad.input("CLEAR",false);
+        expect("",pad.alert(false));
+        pad.updateLink(2,2,"wifi","run2");
+        expect("LINK 2/2   WIFI",pad.alert(false));
+        pad.input("X",false);
+        expect("X",pad.entry());
+        expect("",pad.alert(false));
+        pad.input("CLR",false);
+        expect("",pad.entry());
+        expect("LINK 2/2   WIFI",pad.alert(false));
+        pad.input("CLR",false);
+        pad.update("CHECK LINK","run2",true);
+        expect("CHECK LINK",pad.alert(false));
         System.out.println("MCDU scratchpad alerts passed");
     }
 }

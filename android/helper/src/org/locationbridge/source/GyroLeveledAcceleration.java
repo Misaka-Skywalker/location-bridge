@@ -134,6 +134,11 @@ final class GyroLeveledAcceleration {
         return norm(previous[0]-next[0]*scale,previous[1]-next[1]*scale,previous[2]-next[2]*scale)>=.15;
     }
 
+    double specificForceAt(long time) {
+        Sample raw=at(time);
+        return raw==null?Double.NaN:raw.norm;
+    }
+
     private Sample at(long time) {
         for (Iterator<Sample> recent=samples.descendingIterator();recent.hasNext();) {
             Sample sample=recent.next();

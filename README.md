@@ -10,7 +10,7 @@ After disconnecting, check that the target has returned to its normal location, 
 
 ## Install and connect
 
-Version 1.1.3 (build 41) adds offline magnetic variation, manual reference alignment and fixed-mount assistance. The download link points to the latest published release. After upgrading the APK, update the Termux components in the final **Settings → Setup** step.
+The source tree is at **1.1.4-test.2 (build 43)** with changes to pushback, taxi turns, takeoff acceleration and connection continuity during INS handover. The download link points to the latest public release. After upgrading the APK, update the Termux components in the final **Settings → Setup** step.
 
 Use an ARM64 phone running Android 12 or later and an iPad or iPhone for testing.
 
@@ -25,7 +25,7 @@ Disconnect before upgrading the helper and reconnect after updating the Termux c
 
 ## Switch dashboards
 
-The app starts in **Standard** mode. Tap **Pro** at the top right to open the instrument panel. Press **STD** to return. You can also use **Settings → Display mode**. The app remembers your choice, and switching dashboards leaves location, logging and bridge sessions running. On the Pro scratchpad, press **CLR** to dismiss an amber message and reveal your previous entry. When editing text, tap **CLR** to delete one character or hold it to clear the line. [Instrument controls and terminology](docs/public/display-terms.md)
+The app starts in **Standard** mode. Tap **Pro** at the top right to open the instrument panel. Press **STD** to return. You can also use **Settings → Display mode**. The app remembers your choice, and switching dashboards leaves location, logging and bridge sessions running. On the Pro scratchpad, press **CLR** to dismiss an amber message or a white **LINK** summary and reveal your previous entry. When editing text, tap **CLR** to delete one character or hold it to clear the line. [Instrument controls and terminology](docs/public/display-terms.md)
 
 ## Align without GNSS
 

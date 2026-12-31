@@ -60,6 +60,7 @@ final class McduPages {
         switch(str(sample,"position_filter","")) {
             case "stationary":return Language.tr("● 静止滤波中");
             case "cross_track":return Language.tr("● 横向滤波中");
+            case "slow_roll":
             case "ins_recovery":
             case "velocity_track":return Language.tr("● 航迹平滑中");
             default:return Language.tr("● 手机定位正常");
@@ -83,10 +84,16 @@ final class McduPages {
         field(2,"SOURCE","定位来源",source(sample));
         field(3,"UPDATE AGE","距上次更新",age(sample));
         altitude(4);
-        speed(5,predicted?sample:motion,predicted);
+        boolean rolling="slow_roll".equals(str(sample,"position_filter",""));
+        if(rolling) {
+            double v=value(sample,"speed_m_s");
+            field(5,"FILT GS","平滑地速",McduFormat.speed(v),DisplayUnits.speed(v));
+        } else speed(5,predicted?sample:motion,predicted);
         boolean filtered=!str(sample,"position_filter","").isEmpty();
         field(6,predicted?"INS EPU":filtered?"RAW H ACC":"H ACC",predicted?"惯导位置不确定度":filtered?"原始水平精度":"水平精度",distance(sample));
-        track(7);
+        if(rolling) field(7,"FILT TRK","平滑真航迹角",number(sample,"bearing_deg","%05.1f°"));
+        else if("stationary".equals(str(sample,"position_filter",""))) field(7,"TRK TRUE","真航迹角",NONE);
+        else track(7);
         if(running) action(8,"POS STOP","停止定位","STOP");
         else if(!paired) action(8,"SETUP","开始配置","SETUP_WIZARD");
         else if(!permission) action(8,"AUTH","授予位置权限","AUTH");
@@ -160,8 +167,11 @@ final class McduPages {
         String reason=inertialReason(str(inertial,"reason","waiting_anchor"));
         if(!reason.isEmpty()) return reason;
         if(estimate==null) return Language.tr("等待校准");
+        if(estimate.optBoolean("phone_motion_filtered")) return DashboardText.get("已隔离手机移动");
         if(estimate.optBoolean("acceleration_coasting")) return Language.tr("按原速度推算");
         if(manual) return DashboardPanel.referenceNote(estimate);
+        long nmea=estimate.optLong("nmea_velocity_update_ns",0);
+        if(nmea>0 && now>=nmea && now-nmea<1_500_000_000L) return DashboardText.get("NMEA 速度辅助");
         return Language.tr(predicted?"接替中":"已校准");
     }
     private void delta(int slot,String label,String key,String field,boolean signed) {

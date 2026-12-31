@@ -14,9 +14,9 @@
 python3 android/helper/build.py --sdk /path/to/android-sdk --build-tools 36.0.0
 ```
 
-也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，并用 `JAVA_HOME` 选择 JDK。1.1.3（构建 41）的输出为 `android/apks/location-bridge-source-1.1.3.apk`。请妥善保存本地签名密钥，后续覆盖更新已装 APK 时，Android 要求签名一致。CI 可通过 `--unsigned` 生成未签名 APK。源码归档不包含 SDK、密钥、APK 或生成的运行环境包。[下载预编译 APK 和安装指南](../../README.zh-CN.md#安装与连接)
+也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，并用 `JAVA_HOME` 选择 JDK。1.1.4-test.2（构建 43）的输出为 `android/apks/location-bridge-source-1.1.4-test.2.apk`。请妥善保存本地签名密钥，后续覆盖更新已装 APK 时，Android 要求签名一致。CI 可通过 `--unsigned` 生成未签名 APK。源码归档不包含 SDK、密钥、APK 或生成的运行环境包。[下载预编译 APK 和安装指南](../../README.zh-CN.md#安装与连接)
 
-升级到 1.1.3 前，先断开桥接并更新 APK。重新连接前，在官方配置向导最后一步同步更新 Termux 组件。工作进程在发送期间和报告成功前检查测点是否已撤销。多设备连接时，即使其他设备仍在发送，已停止设备的清除结果未确认也会触发提醒。桥接识别手动 INS 优先标记 `manual_ins_priority`，允许在持续 GNSS 校准间隙转发已经推算的惯导测点。助手通过 `stop --expected-run` 传入选择目标时记录的会话 ID，Termux 核对后才会发出停止请求。如果会话已变化，请重新选择目标。
+升级到 1.1.4-test.2 前，先断开桥接并更新 APK。重新连接前，在官方配置向导最后一步同步更新 Termux 组件。工作进程在发送期间和报告成功前检查测点是否已撤销。多设备连接时，即使其他设备仍在发送，已停止设备的清除结果未确认也会触发提醒。桥接识别手动 INS 优先标记 `manual_ins_priority`，允许在持续 GNSS 校准间隙转发已经推算的惯导测点。助手通过 `stop --expected-run` 传入选择目标时记录的会话 ID，Termux 核对后才会发出停止请求。如果会话已变化，请重新选择目标。
 
 构建 41 的快照保留最近一次手动拒选以及手动对准的单调时间。即使两个轮询之间发生了重新启用，或立即切换到其他位置，工作进程也可以撤销旧序号。普通状态更新最多每 200 毫秒写入一次，未变化的采集状态约每秒写入一次。位置文件、撤销标记、连接状态变化、清除责任和测试点计数独立处理。
 
@@ -86,7 +86,7 @@ adb shell pm enable --user 0 com.android.mtp
 
 Termux 工作进程经 USB 或 Wi-Fi，向选定的 iPad 或 iPhone 发送经纬度。提供蓝牙位置的外部设备是输入源。配置为位置模拟目标的 iPhone 通过 Apple 开发者服务接收输出。
 
-惯导推算需要有效的 GNSS 校准或用户确认的参考位置，以及连续可用的运动数据。**INS EPU** 显示推算位置的不确定度。选源和校准单独使用 `selection_uncertainty_m`。Pro 暂记栏出现琥珀色提示时，按 **CLR** 收起提示，原有输入会重新显示。编辑文字时短按删除末尾字符，长按清空。[惯导有效条件与诊断](adaptive-core.zh-CN.md)
+惯导推算需要有效的 GNSS 校准或用户确认的参考位置，以及连续可用的运动数据。**INS EPU** 显示推算位置的不确定度。选源和校准单独使用 `selection_uncertainty_m`。Pro 暂记栏出现琥珀色提示或白色 **LINK** 信息时，按 **CLR** 收起提示，原有输入会重新显示。编辑文字时短按删除末尾字符，长按清空。[惯导有效条件与诊断](adaptive-core.zh-CN.md)
 
 手机定位或惯导短暂接管期间，助手仍需连续报告同一个合格的蓝牙测点，桥接才能按原采样时间恢复转发。接收器、采样内容或助手会话发生变化，或出现拒选、断连、过期或认证失败时，旧点失去接替资格。延迟超过 1.5 秒的 GPS 点可以参加实测选源，但不会更新磁差参考或中断有效惯导。
 

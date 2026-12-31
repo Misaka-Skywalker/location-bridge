@@ -3,6 +3,7 @@ package org.locationbridge.source;
 /** Validate the dashboard catalog without loading Android's language preferences. */
 public final class DashboardTextTest {
     private static final String[] KEYS = {
+        "平滑地速", "平滑真航迹角", "已隔离手机移动", "NMEA 速度辅助",
         "专业模式", "普通模式", "界面模式", "手机定位", "定位已停止", "等待定位", "定位可用", "正在惯性推算",
         "需要位置权限", "授予位置权限", "尚未配对", "状态读取失败", "开始配置", "先完成配对，才能连接设备。", "定位来源", "水平精度", "纬度",
         "经度", "惯导位置不确定度", "原始水平精度", "卫星定位", "系统融合", "网络定位", "惯性推算", "蓝牙定位",

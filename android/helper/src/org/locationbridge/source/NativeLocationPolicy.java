@@ -114,6 +114,41 @@ final class NativeLocationPolicy {
         return Selector.distanceMeters(at[0],at[1],f.latitude,f.longitude)>limit;
     }
 
+    // After a long outage the old INS may itself be many kilometres off.
+    // Check the travel and the velocity at BOTH ends against the last real GPS
+    // measurement before allowing a sparse, accurate observation to supersede it.
+    private boolean coherentReturn(Track next,long now,DeadReckoning.Prediction ins,
+                                   double speed,double sigma,double course,double error) {
+        Selector.Fix f=next.fix;
+        if (gpsTrack==null || gpsTrack.fix.accuracy>50 || ins==null || ins.referenceAlignment
+                || ins.anchorElapsed>gpsTrack.fix.elapsed || f.elapsed-ins.anchorElapsed<60*S
+                || !(ins.epuMeters>=Math.max(250,4*f.accuracy)) || now-f.elapsed>500_000_000L
+                || !(f.accuracy>0 && f.accuracy<=150) || !(gpsTrack.velocityError<=12)
+                || !(speed>=5 && speed<=450 && sigma>=0 && sigma<=Math.min(3.5,.15*speed))
+                || !(course>=0 && course<360 && error>=0 && error<=(speed<45?8:3))) return false;
+        double dt=(f.elapsed-gpsTrack.fix.elapsed)/(double)S;
+        double priorSpeed=Math.hypot(gpsTrack.east,gpsTrack.north);
+        if (dt<45 || dt>600 || !(priorSpeed>=45) || Math.abs(speed-priorSpeed)>1.5*dt) return false;
+        double priorCourse=Math.atan2(gpsTrack.east,gpsTrack.north);
+        double turn=Math.IEEEremainder(Math.toRadians(course)-priorCourse,2*Math.PI);
+        if (Math.abs(turn)>Math.toRadians(Math.min(150,2*dt))) return false;
+        double longitude=Math.toRadians(Math.IEEEremainder(f.longitude-gpsTrack.fix.longitude,360));
+        double lat=Math.toRadians(gpsTrack.fix.latitude), end=Math.toRadians(f.latitude);
+        double bearing=Math.atan2(Math.sin(longitude)*Math.cos(end),
+                Math.cos(lat)*Math.sin(end)-Math.sin(lat)*Math.cos(end)*Math.cos(longitude));
+        double directionError=Math.IEEEremainder(bearing-priorCourse-.5*turn,2*Math.PI);
+        if (Math.abs(directionError)>Math.toRadians(15)+.5*Math.abs(turn)) return false;
+        double average=.5*(priorSpeed+speed);
+        double chordFactor=Math.abs(turn)<1e-6?1:Math.sin(.5*turn)/(.5*turn);
+        double chord=distance(gpsTrack.fix,f)/dt;
+        // Poor position but well-resolved Doppler speed on a nearly straight
+        // leg: allow a velocity observation only, never a position reset.
+        if (f.accuracy>50) return dt>=90 && sigma<=2 && error<=5
+                && Math.abs(turn)<=Math.toRadians(30) && Math.abs(directionError)<=Math.toRadians(15)
+                && Math.abs(chord-average*chordFactor)<=.35*average;
+        return Math.abs(chord-average*chordFactor)<=Math.max(8,.25*average);
+    }
+
     private static final class Recovery {
         final long first;
         Track last;
@@ -263,8 +298,13 @@ final class NativeLocationPolicy {
             boolean primaryRecovery=gps && anchor!=null && !"gps".equals(anchor.source);
             if (jump && !primaryRecovery && (f.elapsed<=anchor.elapsed || now-anchor.elapsed<=GPS_MAX))
                 return reject(source,"jump");
-            if (!confirmed(observation) || hold)
+            boolean sparse=gps && !jump && !trackConflict && insConflict
+                    && coherentReturn(observation,now,reference,speed,speedAccuracy,course,courseAccuracy);
+            boolean positionConfirmed=(sparse && f.accuracy<=50) || confirmed(observation);
+            if (!positionConfirmed || hold) {
+                if (sparse && !hold && f.accuracy>50) return reject(source,"velocity_only");
                 return reject(source,trackConflict || insConflict?"track_conflict":"reacquiring");
+            }
             // A consistent new GNSS track can correct a drifted INS, even before a weak fix
             // qualifies for alignment. Do not let the old anchor veto every subsequent fix.
             if (insConflict) supersededInsAnchor=reference.anchorElapsed;

@@ -15,6 +15,21 @@ spec.loader.exec_module(worker)
 
 
 class FixValidationTests(unittest.TestCase):
+    def test_sample_expiry_diagnostics_are_aggregated_and_coordinate_free(self):
+        from unittest.mock import patch
+        with patch.object(worker.logging, 'info') as log:
+            reporter = worker.DeliveryExpiryLog()
+            for now in (0, 1, 29, 30): reporter.record(now)
+            self.assertEqual(log.call_count, 2)
+            self.assertEqual(log.call_args_list[0].args,
+                             ('location_delivery_expired count=%d', 1))
+            self.assertEqual(log.call_args_list[1].args,
+                             ('location_delivery_expired count=%d', 3))
+            reporter.record(31)
+            reporter.flush()
+            self.assertEqual(log.call_args_list[-1].args,
+                             ('location_delivery_expired count=%d', 1))
+
     def test_worker_lease_ends_with_its_supervisor(self):
         import fcntl
         with tempfile.TemporaryDirectory() as directory:
@@ -417,6 +432,31 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_ordinary_new_sample_does_not_cancel_active_send(self):
         await self.exercise_expired_send(previous_gps=False, during_send='continuous')
 
+    async def test_expired_ins_send_recovers_on_same_connection_with_fresh_updates(self):
+        with self.assertLogs(level='INFO') as captured:
+            await self.exercise_expired_send(previous_gps=False, during_send='expired_then_new')
+        self.assertTrue(any('location_delivery_expired count=' in line for line in captured.output))
+
+    async def test_gps_to_ins_expiry_keeps_healthy_connection(self):
+        await self.exercise_expired_send(previous_gps=True, during_send='expired_then_new')
+
+    async def test_expired_send_clear_failure_reconnects(self):
+        await self.exercise_expired_send(previous_gps=False, during_send='expired_clear_fail')
+
+    async def test_newer_ins_is_used_after_pending_write(self):
+        await self.exercise_expired_send(previous_gps=False, during_send='refresh_pending')
+
+    async def test_replacement_withdrawal_still_clears_before_sending(self):
+        await self.exercise_expired_send(previous_gps=False, during_send='revoked_pending')
+
+    async def test_applied_source_withdrawal_clears_before_replacement(self):
+        await self.exercise_expired_send(previous_gps=True, during_send='revoked_applied')
+
+    async def test_transport_timeout_still_reconnects(self):
+        with self.assertLogs(level='WARNING') as captured:
+            await self.exercise_expired_send(previous_gps=False, during_send='transport_timeout')
+        self.assertTrue(any('TimeoutError (transport_timeout)' in line for line in captured.output))
+
     async def exercise_expired_send(self, *, previous_gps, during_send=None):
         import asyncio
         import fcntl
@@ -440,7 +480,9 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
         events=[]
         class Tunnel:
             def __init__(self,*args,**kwargs): pass
-            async def aopen(self): return object()
+            async def aopen(self):
+                if during_send in ('expired_then_new', 'expired_clear_fail', 'transport_timeout'): events.append('open')
+                return object()
             async def aclose(self): pass
         class Dvt:
             def __init__(self,rsd): self.dtx=SimpleNamespace(_closed=False)
@@ -452,7 +494,11 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self,*args): pass
             async def clear(self):
                 events.append('clear')
-                if 'set' in events:
+                if during_send == 'expired_clear_fail' and events.count('clear') == 2:
+                    state = json.loads((directory / 'worker.state.json').read_text())
+                    events.append(('clear_pending', state['clear_pending']))
+                    raise OSError('clear failed')
+                if 'set' in events and during_send not in ('expired_then_new', 'expired_clear_fail', 'transport_timeout', 'refresh_pending', 'revoked_pending'):
                     state = json.loads((directory / 'worker.state.json').read_text())
                     events.append((state['last_sequence'], state['last_source']))
                     (directory/'stop.json').write_text(json.dumps({'run_id':'run'}))
@@ -464,9 +510,17 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     events.append('next')
                     (directory/'stop.json').write_text(json.dumps({'run_id':'run'}))
                     return
+                if during_send == 'transport_timeout' and 'set' in events:
+                    events.append('retry_set')
+                    (directory/'stop.json').write_text(json.dumps({'run_id':'run'}))
+                    return
                 events.append('set')
                 try:
-                    if during_send:
+                    if during_send in ('refresh_pending', 'revoked_pending'):
+                        return
+                    if during_send == 'transport_timeout':
+                        raise TimeoutError('underlying transport')
+                    if during_send and during_send not in ('expired_then_new', 'expired_clear_fail', 'refresh_pending', 'revoked_pending'):
                         path = directory / 'fix.json'
                         original = worker.read_json(path)
                         if during_send != 'continuous':
@@ -496,6 +550,13 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
             args.target_dir = directory / 'targets'
             args.target_dir.mkdir()
             gps_time = worker.elapsed_time()
+            def ins(seq, latitude):
+                current = worker.elapsed_time()
+                stamp = int(current * 1e9)
+                return dict(run_id='run', sequence=seq, source='inertial', latitude=latitude,
+                    longitude=2, accuracy_m=20, accuracy_kind='model_estimate', anchor_source='gps',
+                    anchor_elapsed_realtime_nanos=stamp-9_000_000_000, elapsed_realtime_nanos=stamp,
+                    prediction_age_ms=9000, received_monotonic=current, age_at_receive_ms=0)
             if previous_gps:
                 worker.atomic_json(directory / 'fix.json', dict(
                     run_id='run', sequence=0, source='gps', latitude=3, longitude=4,
@@ -507,6 +568,31 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(.01)
                 now=worker.elapsed_time()
+                if during_send == 'revoked_applied':
+                    seq = 1
+                    while 'next' not in events:
+                        worker.atomic_json(directory/'fix.json', dict(ins(seq, 5), revoked_through=0))
+                        seq += 1
+                        await asyncio.sleep(.08)
+                    return
+                if during_send in ('expired_then_new', 'expired_clear_fail', 'refresh_pending', 'revoked_pending'):
+                    worker.atomic_json(directory/'fix.json', ins(1, 1))
+                    if during_send == 'refresh_pending': return
+                    if during_send == 'revoked_pending':
+                        while not replaced: await asyncio.sleep(.01)
+                        seq = 3
+                        while 'next' not in events:
+                            worker.atomic_json(directory/'fix.json', dict(ins(seq, 5), revoked_through=1))
+                            seq += 1
+                            await asyncio.sleep(.08)
+                        return
+                    while 'set' not in events: await asyncio.sleep(.01)
+                    seq = 2
+                    while 'next' not in events:
+                        worker.atomic_json(directory/'fix.json', ins(seq, 5))
+                        seq += 1
+                        await asyncio.sleep(.08)
+                    return
                 if during_send:
                     worker.atomic_json(directory/'fix.json',dict(run_id='run', sequence=1,
                         source='gps',latitude=1,longitude=2,accuracy_m=10,
@@ -530,10 +616,49 @@ class InertialLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         done.set()
                         await collector
-            with patch.dict(sys.modules,modules), args.supervisor_lock.open('a+') as supervisor:
+            write_pending=worker.write_clear_pending
+            replaced = []
+            def update_pending(*arguments):
+                write_pending(*arguments)
+                if during_send in ('refresh_pending', 'revoked_pending') and arguments[-1] and not replaced:
+                    value = ins(2, 5)
+                    if during_send == 'revoked_pending': value['revoked_through'] = 1
+                    worker.atomic_json(directory/'fix.json', value)
+                    replaced.append(True)
+            with patch.dict(sys.modules,modules), patch.object(worker,'write_clear_pending',side_effect=update_pending), args.supervisor_lock.open('a+') as supervisor:
                 fcntl.flock(supervisor, fcntl.LOCK_EX)
-                await asyncio.wait_for(asyncio.gather(worker.run_worker(args),provide()),5)
+                await asyncio.wait_for(asyncio.gather(worker.run_worker(args),provide()),8 if during_send in ('expired_then_new', 'expired_clear_fail', 'transport_timeout') else 5)
+            if during_send == 'refresh_pending':
+                self.assertNotIn('set', events, 'use the newer fix after the pending write')
+                self.assertIn('next', events)
+                return
+            if during_send == 'revoked_pending':
+                self.assertNotIn('set', events)
+                self.assertIn('next', events)
+                self.assertGreaterEqual(events[:events.index('next')].count('clear'), 2)
+                return
+            if during_send == 'revoked_applied':
+                self.assertIn('gps', events)
+                self.assertIn('next', events)
+                self.assertGreaterEqual(events[:events.index('next')].count('clear'), 2,
+                                        'withdraw the previously applied source first')
+                return
             self.assertIn('set',events)
+            if during_send == 'expired_then_new':
+                self.assertEqual(events.count('open'), 1, 'an expired fix must not reconnect a healthy transport')
+                self.assertNotIn('slow_send_completed', events)
+                self.assertLess(events.index('set_finished'), events.index('next'))
+                self.assertGreaterEqual(events.count('clear'), 2)
+                return
+            if during_send == 'expired_clear_fail':
+                self.assertEqual(events.count('open'), 2)
+                self.assertIn(('clear_pending', True), events)
+                self.assertIn('next', events)
+                return
+            if during_send == 'transport_timeout':
+                self.assertEqual(events.count('open'), 2)
+                self.assertIn('retry_set', events)
+                return
             self.assertLess(events.index('set_finished'),len(events)-1)
             if during_send=='continuous':
                 self.assertEqual(events, ['clear','set','set_finished','next','clear',(2,'gps')])

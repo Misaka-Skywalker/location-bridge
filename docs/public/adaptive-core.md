@@ -4,6 +4,20 @@
 
 The Android helper selects a position using location and motion sensors. The iPad or iPhone receives latitude and longitude. The dashboard displays the source, accuracy and motion data.
 
+## Motion corrections in build 43
+
+**Pushback and taxi.** At low speeds, the helper smooths east and north velocity when speed or track is uncertain and gradually corrects position residuals. Sustained reverse motion and coordinate changes can confirm a reversal. POS shows filtered values. GNSS keeps the original speed and track. The nose can point opposite to the direction of travel during pushback.
+
+**Takeoff and braking.** During normal reception the helper aligns 6 to 8 seconds of GNSS positions and velocity vectors with the corresponding IMU integral. When travel agrees with velocity and the IMU misses a sustained acceleration, fixed-mount assistance supplies the missing part. A plateau over the last two seconds ends the correction. A separate 40 to 60 second fit estimates gradual high-speed deceleration. The correction fades and is capped by the fitted speed loss. New velocity measurements or sustained acceleration in the opposite direction end the correction. All estimates use data already received in the current session.
+
+**Phone motion and turns.** Relative attitude, rotation rate and acceleration help isolate handling. The helper carries the existing velocity through a pickup or flip and resumes integration after a settling interval. Keep the phone fixed relative to the vehicle before and during INS handover. The helper never treats the direction the phone faces as ground track. A phone translation alone can resemble vehicle acceleration.
+
+**Sparse GPS recovery.** Entry into INS follows the build 41 rules. After at least 60 seconds without alignment, a conflicting GPS observation can be checked against the two measured velocity vectors, turn direction, displacement and elapsed time. A precise, coherent observation can restore alignment. A less precise position with reliable speed can update velocity alone. An isolated stop still needs confirmation.
+
+**Receiver velocity.** When ordinary GPS fixes pause, a GPS-aligned INS can begin using receiver velocity at high speed. The helper checks timing, quality, checksums and displacement across at least three fresh [RMC](https://receiverhelp.trimble.com/oem-gnss/nmea0183-messages-rmc.html) and [GGA](https://receiverhelp.trimble.com/oem-gnss/nmea0183-messages-gga.html) pairs. Continuous braking can remain aided through 45 m/s. The update preserves position and anchor time and respects GNSS and INS exclusions. The phone must supply usable sentences through the [Android NMEA interface](https://developer.android.com/reference/android/location/OnNmeaMessageListener).
+
+**Replay diagnostics.** With logging enabled, available motion sensors continue recording during normal GNSS reception. New logs include `gps_rejected` events with the candidate and the reason for rejection. INS diagnostics include `phone_motion_filtered` and `nmea_velocity_update_ns`. Termux counts expired sends under `location_delivery_expired` and labels transport timeouts as `transport_timeout`.
+
 ## ALIGN ON REF without GNSS
 
 1. Start location tracking, enable INS and allow it under **Location source**. Hold the phone still for about three seconds.
@@ -18,6 +32,16 @@ Initial modeled uncertainty uses at least 100 m for suggested coordinates and 1,
 A quiet three-second window of relative pose, linear acceleration and gyro data can arm the **REF · assuming rest** state. It works without absolute heading error metadata. Position and speed are held at the declared origin and zero while sensor time continues to advance. EPU assumes the declared zero speed and accounts for reference accuracy, stationary noise and persistent weak acceleration.
 
 A clear launch releases the hold immediately. Gentle motion uses 0.25 s and 1.25 s observation windows and replays up to 1.5 s at departure. A change of pose, missing sensors, independent raw acceleration or a velocity update also ends the hold. It cannot rearm during later constant-speed travel. Very weak acceleration can be indistinguishable from noise. Do not declare zero speed while moving.
+
+### Descent during a GNSS outage
+
+With fixed-mount assistance enabled, a sustained drop in GNSS speed and altitude before signal loss can extend a deceleration estimate. After one observation window, the longer estimate uses at most 75% of the fitted deceleration, capped at 0.15 m/s². The helper takes the larger of the two estimated speed losses, not their sum. This trend alone cannot reduce speed by more than 30% of the initial speed.
+
+After a minute without a fix, a steady bank supported by relative attitude, gyro and specific force can separately constrain speed. Sustained forward acceleration cancels the approach constraint even before the first bank. Rapid phone rotation interrupts the acceleration check. A later near-level turn must be confirmed before it can renew a speed bound. These are motion estimates, not touchdown detection or an independent position fix.
+
+With fixed-mount assistance, the helper compares relative heading from the Android rotation vector with gyro yaw. Each half of the window must match the mean gyro rate within 20%. In a strong bank without GNSS support, a reported heading accuracy throughout the three-second window allows a 40% heading weight in the slow component, which supplies 70% of the rate. A confirmed approach bank uses a four-second window and 40% weight, reduced to 20% if accuracy is unknown because specific force also corroborates the bank. Unknown accuracy gives no extra weight in ordinary turns. The rotation vector shares sensors with the gyro and cannot start a turn by itself.
+
+Once a bank is confirmed, the helper gradually restores the missing entry angle from the start of the first qualifying window through confirmation. It counts changes in velocity direction already measured by the accelerometer or supplied by turn assistance. A sensor gap over 200 ms or rapid phone rotation clears the remaining correction.
 
 ### Turns during long outages
 
@@ -111,7 +135,7 @@ The helper obtains the platform `fused` provider through `LocationManager`. The 
 
 The aligned INS can keep estimating past 150 m of modeled uncertainty as long as motion data remains usable. Publication depends on the source rules and handover checks above. The output sequence increases across source changes, and each fix retains its original measurement time. A fresh, eligible fix from a different provider can take over even when it was measured slightly earlier.
 
-After updating the 1.1.3 APK, update the Termux components in the final step of the official setup wizard before reconnecting. The updated bridge supports the `stop --expected-run` check to prevent a disconnect request from acting on a different session.
+After updating the APK, update the Termux components in the final step of the official setup wizard before reconnecting. The updated bridge supports the `stop --expected-run` check to prevent a disconnect request from acting on a different session.
 
 ### High-speed handover and GPS recovery
 

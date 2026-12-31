@@ -59,7 +59,7 @@ public final class LocationService extends Service {
     private final Runnable bridgeTimeout = this::checkBridgeTimeout;
     private int latestStartId;
     private LocationManager manager;
-    private long sequence, lastReferenceAlignment;
+    private long sequence, lastReferenceAlignment, lastOrdinaryGps;
     private FlightLogStore logs;
     private FlightLogDiagnostics diagnostics;
     private final ExecutorService logControl = Executors.newSingleThreadExecutor();
@@ -87,14 +87,15 @@ public final class LocationService extends Service {
         setSourcePreferences(SourceSettings.load(this));
         motion = new NativeMotionSensors(this, new NativeMotionSensors.Listener() {
             @Override public void onSample(long elapsed, double east, double north, double magnitude, double angularSpeed,
-                                           float[] calibrationPose, double[] turnRates, boolean leveledRaw, float[] restPose) {
+                                           float[] calibrationPose, double[] turnRates, boolean leveledRaw, float[] restPose,double force) {
                 synchronized (LocationService.this) {
                     if (running && inertialEnabled) {
                         deadReckoning.setUncertaintyGrowthScale(motion.uncertaintyGrowthScale());
-                        deadReckoning.acceleration(elapsed,east,north,magnitude,angularSpeed,calibrationPose,
+                        long now=SystemClock.elapsedRealtimeNanos();
+                        boolean advanced=deadReckoning.acceleration(elapsed,east,north,magnitude,angularSpeed,calibrationPose,
                                 turnRates==null?Double.NaN:turnRates[0],turnRates==null?Double.NaN:turnRates[1],
-                                turnRates==null?Double.NaN:turnRates[2],leveledRaw,restPose,
-                                SystemClock.elapsedRealtimeNanos());
+                                turnRates==null?Double.NaN:turnRates[2],leveledRaw,restPose,force,now);
+                        if (advanced) applyNmeaVelocity(elapsed,now);
                     }
                 }
             }
@@ -290,11 +291,12 @@ public final class LocationService extends Service {
             logs.offer(state.toString());
         } catch (org.json.JSONException error) { logs.offer(null); }
     }
-    private void recordFix(Selector.Fix f, Location loc, boolean anchored, long received) {
+    private void recordFix(Selector.Fix f, Location loc, boolean anchored, long received,String rejection) {
         if (!recording || !logs.isRecording()) return;
         try {
             DeadReckoning.Deviation d = deadReckoning.lastDeviation();
-            logs.offer(new JSONObject().put("type","fix").put("source",f.source)
+            logs.offer(new JSONObject().put("type",rejection==null?"fix":"gps_rejected").put("source",f.source)
+                    .put("reason",rejection)
                     .put("elapsed_ns",f.elapsed).put("received_ns",received).put("utc_ms",f.timestamp).put("latitude",f.latitude)
                     .put("longitude",f.longitude).put("accuracy_m",f.accuracy)
                     .put("altitude_m",loc.hasAltitude()?finiteOrNull(loc.getAltitude()):JSONObject.NULL)
@@ -321,6 +323,19 @@ public final class LocationService extends Service {
                 .setOngoing(true).addAction(new Notification.Action.Builder(null, Language.tr("停止"), stopAction).build()).build();
         startForeground(41, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
     }
+    private boolean permitsNmeaAid() {
+        return running && !destroyed && inertialEnabled && !sourcePreferences.rejected("gps")
+                && !sourcePreferences.rejected("inertial") && providerIssue("gps")==null;
+    }
+
+    private void applyNmeaVelocity(long throughNanos,long now) {
+        if (lastOrdinaryGps==0 || now<lastOrdinaryGps || now-lastOrdinaryGps<=1_500_000_000L) return;
+        NmeaMotionConfirm.Velocity sample=gnss.takeNmeaVelocity(throughNanos,now);
+        if (sample==null) return;
+        if (permitsNmeaAid()) deadReckoning.observeNmeaVelocity(sample,now);
+        else gnss.setNmeaRequested(false);
+    }
+
     private String providerIssue(String name) {
         if (sourcePreferences.rejected(name)) return "manual_rejection";
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -331,6 +346,7 @@ public final class LocationService extends Service {
         } catch (RuntimeException e) { return e.getClass().getSimpleName(); }
     }
     private void withdraw(String name, String reason, long now) {
+        if ("gps".equals(name)) { lastOrdinaryGps=0; gnss.setNmeaRequested(false); }
         LocationListener listener=listeners.remove(name);
         requestedIntervals.remove(name);
         if (listener != null || Boolean.TRUE.equals(usable.get(name))) {
@@ -353,6 +369,7 @@ public final class LocationService extends Service {
         if (!running) return;
         if (expireBridgeIfDue() && !isLogging()) return;
         long now=SystemClock.elapsedRealtimeNanos();
+        gnss.setNmeaRequested(permitsNmeaAid());
         gnss.refreshAvailability();
         policy.setAgingRate(profile.agingRate(now));
         Selector.Fix current=policy.selected(now);
@@ -443,6 +460,15 @@ public final class LocationService extends Service {
         if (recording) diagnostics.callback(name,now,f.elapsed,f.accuracy,policy.lastOfferReason(name));
         if (!accepted) {
             String reason=policy.lastOfferReason(name);
+            if ("gps".equals(name) && ("track_conflict".equals(reason) || "jump".equals(reason)
+                    || "invalid".equals(reason) || "inaccurate".equals(reason)))
+                gnss.discardNmeaThrough(now);
+            if ("gps".equals(name) && ("track_conflict".equals(reason) || "velocity_only".equals(reason)
+                    || "reacquiring".equals(reason) || "jump".equals(reason))) {
+                if ("velocity_only".equals(reason) && inertialEnabled)
+                    deadReckoning.observeSparseVelocity(f,speed,bearing,now);
+                recordFix(f,loc,false,now,reason);
+            }
             if ("track_conflict".equals(reason) && "gps".equals(name)) discardAid(name);
             if ("jump".equals(reason) || "inaccurate".equals(reason) || "invalid".equals(reason)) {
                 nativeAltitude.remove(name);
@@ -460,6 +486,7 @@ public final class LocationService extends Service {
                 loc.getLatitude(),loc.getLongitude(),loc.hasAltitude(),loc.getAltitude(),
                 loc.hasVerticalAccuracy(),loc.getVerticalAccuracyMeters());
         if ("gps".equals(name)) {
+            lastOrdinaryGps=Math.max(lastOrdinaryGps,f.elapsed);
             gnssAltitude.update(loc.getProvider(), loc.isMock(), loc.getElapsedRealtimeNanos(), now,
                     loc.getLatitude(), loc.getLongitude(), loc.hasAltitude(), loc.getAltitude(),
                     loc.hasVerticalAccuracy(), loc.getVerticalAccuracyMeters());
@@ -482,13 +509,14 @@ public final class LocationService extends Service {
             if (inertialEnabled) {
                 boolean ready=motion.setReference(f.latitude,f.longitude,height,f.timestamp,f.elapsed,hasHeight,
                         declination,field.model);
-                anchored=ready && deadReckoning.anchor(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
+                anchored=ready && deadReckoning.anchor(f,speed,speedAccuracy,bearing,bearingAccuracy,now,hasHeight?height:Double.NaN);
+                if (anchored && !loc.isMock() && f.accuracy<=50) gnss.observeNmeaClock(f.timestamp,f.elapsed,now);
                 if (!anchored) deadReckoning.observeReference(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
             }
         } else if (inertialEnabled) {
             deadReckoning.observeReference(f,speed,speedAccuracy,bearing,bearingAccuracy,now);
         }
-        recordFix(f,loc,anchored,now);
+        recordFix(f,loc,anchored,now,null);
     }
     private static final class MagneticField {
         final double declination;
@@ -527,6 +555,7 @@ public final class LocationService extends Service {
         double accuracy=suggested==null?1000:Math.max(100,suggested.accuracy);
         if (!deadReckoning.alignOnReference(lat,lon,accuracy,now,utc,calibration,rest)) return false;
         lastReferenceAlignment=now;
+        gnss.resetNmeaClock();
         policy.alignOnReference(now);
         publication.alignOnReference();
         gnssAltitude.clear();
@@ -580,6 +609,7 @@ public final class LocationService extends Service {
         getSharedPreferences("native_inertial", MODE_PRIVATE).edit().putBoolean("enabled",enabled).apply();
         if (inertialEnabled && !enabled) lastManualRejection.put("inertial",SystemClock.elapsedRealtimeNanos());
         inertialEnabled=enabled;
+        gnss.setNmeaRequested(permitsNmeaAid());
         deadReckoning.invalidate(enabled?"waiting_gnss":"disabled",SystemClock.elapsedRealtimeNanos());
         if (running && (enabled || recording)) motion.start(); else motion.stop();
     }
@@ -671,6 +701,8 @@ public final class LocationService extends Service {
                 .put("is_mock",false).put("coordinate_system","WGS84");
         if (p!=null && sourcePreferences.prefers("inertial")) sample.put("manual_ins_priority",true);
         if (out.positionFilter!=null) sample.put("position_filter",out.positionFilter);
+        if (Double.isFinite(out.filteredSpeed)) sample.put("speed_m_s",out.filteredSpeed)
+                .put("bearing_deg",out.filteredSpeed>.2?out.filteredCourse:JSONObject.NULL);
         if (p!=null && p.referenceAlignment) sample.put("anchor_kind","align_on_ref").put("zero_speed_assumed",true)
                 .put("initial_rest_state",p.initialRestState);
         if (p!=null) sample.put("accuracy_kind","model_estimate").put("epu_model",InertialEpu.MODEL)
@@ -686,11 +718,14 @@ public final class LocationService extends Service {
     }
     private JSONObject inertialPositionJson(DeadReckoning.Prediction p) throws org.json.JSONException {
         long velocityTime=deadReckoning.lastGnssVelocityNanos();
+        long nmeaTime=deadReckoning.lastNmeaVelocityNanos();
         return new JSONObject().put("latitude",p.latitude).put("longitude",p.longitude)
                 .put("anchor_source",p.referenceAlignment?"reference":"gps")
                 .put("zero_speed_assumed",p.referenceAlignment)
                 .put("initial_rest_state",p.initialRestState)
                 .put("gnss_velocity_update_ns",velocityTime>0?velocityTime:JSONObject.NULL)
+                .put("nmea_velocity_update_ns",nmeaTime>0?nmeaTime:JSONObject.NULL)
+                .put("phone_motion_filtered",deadReckoning.handlingPhone())
                 .put("accuracy_m",p.epuMeters).put("accuracy_kind","model_estimate")
                 .put("epu_model",InertialEpu.MODEL).put("selection_uncertainty_m",p.uncertaintyMeters)
                 .put("speed_m_s",p.speedMetersPerSecond).put("bearing_deg",p.bearingDegrees)

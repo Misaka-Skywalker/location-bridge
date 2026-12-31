@@ -47,9 +47,16 @@ final class PositionPublication {
         final DeadReckoning.Prediction prediction;
         final String source;
         final long elapsed, sequence;
+        final double filteredSpeed,filteredCourse;
         final String positionFilter;
         Output(Selector.Fix measured, Selector.Fix position, DeadReckoning.Prediction prediction,
                long sequence, String positionFilter) {
+            this(measured,position,prediction,sequence,positionFilter,Double.NaN,Double.NaN);
+        }
+        private Output(Selector.Fix measured,Selector.Fix position,DeadReckoning.Prediction prediction,
+                       long sequence,String positionFilter,double speed,double course) {
+            this.filteredSpeed=speed;
+            this.filteredCourse=course;
             this.measured=measured; this.position=position; this.prediction=prediction; this.sequence=sequence;
             this.source=measured!=null?measured.source:"inertial";
             this.elapsed=measured!=null?measured.elapsed:prediction.elapsed;
@@ -111,6 +118,8 @@ final class PositionPublication {
         }
         Selector.Fix bounded=lowSpeed.apply(last,fix,now);
         if (bounded!=null) {
+            if (lowSpeed.rolling()) return new Output(fix,bounded,null,++sequence,"slow_roll",
+                    lowSpeed.rollSpeed(),lowSpeed.rollTrack());
             String filter=lowSpeed.recovering()?"ins_recovery":lowSpeed.resting()?"stationary":"velocity_track";
             return new Output(fix,bounded,null,++sequence,bounded==fix?null:filter);
         }
@@ -244,7 +253,8 @@ final class PositionPublication {
             // Object identity ensures a different or withdrawn fix cannot replay it.
             if (measured==null || (last==null ? !restore : source.equals(last.source))
                     || prior.measured!=measured || elapsed!=prior.elapsed) return null;
-            last=new Output(prior.measured,prior.position,null,++sequence,prior.positionFilter);
+            last=new Output(prior.measured,prior.position,null,++sequence,prior.positionFilter,
+                    prior.filteredSpeed,prior.filteredCourse);
             return last;
         }
         // The policy already checked these samples at reception, before calibration.

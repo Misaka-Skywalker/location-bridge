@@ -10,10 +10,11 @@ final class LowSpeedTrack {
 
     static final class Motion {
         final long time;
-        final double speed, sigma, east, north;
+        final double speed, sigma, east, north, course, courseError;
         final boolean speedAvailable, quiet, preciseVelocity;
         Motion(long time,double speed,double sigma,double course,double error) {
             this.time=time; this.speed=speed; this.sigma=sigma;
+            this.course=course; this.courseError=error;
             speedAvailable=speed>=0 && speed<=MAX_SPEED && sigma>=0 && sigma<=5;
             // A well-resolved crawl should not be clamped to the rest drift limit.
             quiet=speedAvailable && speed<=QUIET && (speed<=.1 || speed<=2*sigma);
@@ -31,6 +32,7 @@ final class LowSpeedTrack {
     private Recovery recovery;
     private final Relocation relocation=new Relocation();
     private final Cluster restCluster=new Cluster();
+    private final SlowRoll roll=new SlowRoll();
 
     void reset() {
         current=null;
@@ -49,6 +51,58 @@ final class LowSpeedTrack {
 
     boolean resting() { return resting; }
     boolean recovering() { return recovery!=null; }
+    boolean rolling() { return current!=null && roll.time==current.time; }
+    double rollSpeed() { return Math.hypot(roll.east,roll.north); }
+    double rollTrack() { return (Math.toDegrees(Math.atan2(roll.east,roll.north))+360)%360; }
+
+    /** At walking speed both raw position differences and the reported course
+     * can wander considerably. Smooth the velocity vector, including through
+     * north, and correct the position gradually without using device heading. */
+    private static final class SlowRoll {
+        long time,opposingSince;
+        double east,north;
+
+        Selector.Fix follow(Selector.Fix last,Selector.Fix raw,Motion b,double dt) {
+            boolean continuing=time==last.elapsed;
+            boolean bearing=b.course>=0 && b.course<360 && b.courseError>=0 && b.courseError<=90;
+            if (!(b.speed>.2 && b.speed<=(continuing?3:2.5) && b.sigma<=3)
+                    || raw.accuracy>30 || last.accuracy>30
+                    || !continuing && (!bearing || b.sigma<=.3 && b.courseError<=15)) return null;
+            double de=111320*Math.IEEEremainder(raw.longitude-last.longitude,360)*Math.cos(Math.toRadians(last.latitude));
+            double dn=110900*(raw.latitude-last.latitude), distance=Math.hypot(de,dn);
+            if (distance>Math.max(18,1.8*raw.accuracy)) return null;
+            double course=Math.toRadians(b.course);
+            double ve=b.speed*Math.sin(course), vn=b.speed*Math.cos(course);
+            if (!continuing) {
+                opposingSince=0;
+                // Do not initialize a direction from a single position error
+                // that points opposite the measured ground velocity.
+                if (ve*de+vn*dn<=0)
+                    return correct(last.latitude,last.longitude,raw,dt,1,0);
+                double gain=Math.min(1/dt,b.speed/Math.max(.001,distance));
+                east=de*gain;
+                north=dn*gain;
+            }
+            boolean reverse=bearing && ve*east+vn*north<0;
+            if (!reverse || ve*de+vn*dn<=0) opposingSince=0;
+            else if (opposingSince==0) opposingSince=b.time;
+            boolean confirmed=opposingSince>0 && b.time-opposingSince>=SECOND;
+            if (!bearing || reverse && !confirmed) {
+                // An isolated reversal is common when speed is below its error.
+                double scale=b.speed/Math.max(.2,Math.hypot(east,north));
+                ve=east*scale;
+                vn=north*scale;
+            }
+            double re=de-ve*dt,rn=dn-vn*dt;
+            double correction=Math.min(1.0/6,Math.min(.75,.05+.3*b.speed)/Math.max(.001,Math.hypot(re,rn)));
+            double gain=-Math.expm1(-dt/(confirmed?1:2.5));
+            east+=gain*(ve+correction*re-east);
+            north+=gain*(vn+correction*rn-north);
+            time=b.time;
+            double[] point=DeadReckoning.offset(last.latitude,last.longitude,east*dt,north*dt);
+            return new Selector.Fix(raw.source,point[0],point[1],raw.accuracy,raw.elapsed,raw.mock,raw.timestamp,raw.sequence);
+        }
+    }
 
     private static final class Cluster {
         Selector.Fix first;
@@ -138,6 +192,7 @@ final class LowSpeedTrack {
     }
 
     void startSegment() {
+        roll.time=0;
         previous=null;
         recovery=null;
         relocation.clear();
@@ -322,7 +377,7 @@ final class LowSpeedTrack {
         // Retain prompt realignment when no motion vector can guide a catch-up.
         if (!resting && !directed && catchUp && raw.accuracy<=12 && distance>50) return raw;
         if (resting) {
-            if (!a.quiet && !wasQuiet && distance<12) return null;
+            if (!a.quiet && !wasQuiet && distance<12 && roll.time!=a.time) return null;
             boolean stable=restCluster.observe(raw,gap);
             boolean resolved=stable && departureSteps==0 && (distance>Math.max(5,1.15*raw.accuracy)
                     && (raw.accuracy<=12 || !b.speedAvailable || distance>2.5*raw.accuracy) || recentering);
@@ -332,6 +387,10 @@ final class LowSpeedTrack {
             // of a stop. Let independently corroborated fixes re-center it.
             double limit=resolved ? 2.5*dt : wasQuiet ? 0 : .2*dt;
             return correct(last.position.latitude,last.position.longitude,raw,dt,resolved?2.5:12,limit);
+        }
+        if (!gap) {
+            Selector.Fix smoothed=roll.follow(last.position,raw,b,dt);
+            if (smoothed!=null) return smoothed;
         }
         // Keep precise motion, including the first clean walking fix, on the existing path.
         boolean slow=b.speed<2;

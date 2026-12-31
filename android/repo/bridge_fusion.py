@@ -107,7 +107,10 @@ def parse_snapshot(raw, run_id, sequence, now, roundtrip_seconds):
         snapshot_time = raw['elapsed_realtime_nanos'] / 1e9
         if snapshot_time > now or sample_time > now or anchor_time > now:
             raise ValueError('invalid_sample_time')
-        if max(age_ms / 1000, now - sample_time) > .5:
+        # Android and Termux share CLOCK_BOOTTIME. Request time before the
+        # helper creates a snapshot is not necessarily sample age.
+        age_ms = (now - sample_time) * 1000
+        if age_ms > 500:
             return None, None
     elif age_ms > (5000 if sample['source'] == 'fused' else 10000): return None, None
     fix = {'run_id':run_id, 'sequence':sequence, 'source':sample['source'],

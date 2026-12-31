@@ -152,6 +152,24 @@ class Status:
             self._dirty = False
 
 
+class DeliveryExpiryLog:
+    """Bound log volume while retaining a count of expired location sends."""
+    def __init__(self):
+        self.last = float('-inf')
+        self.pending = 0
+
+    def record(self, now):
+        self.pending += 1
+        if now - self.last >= 30:
+            self.flush()
+            self.last = now
+
+    def flush(self):
+        if self.pending:
+            logging.info('location_delivery_expired count=%d', self.pending)
+            self.pending = 0
+
+
 async def bounded(coro, timeout=10):
     return await asyncio.wait_for(coro, timeout)
 
@@ -217,6 +235,7 @@ async def work_session(args, status, stop, stopping):
     loop = asyncio.get_running_loop()
     initial_provider = userspace_tunnel._create_no_root_tunnel_provider
     backoff = 2
+    expiry_log = DeliveryExpiryLog()
 
     class StopRequested(Exception):
         pass
@@ -224,15 +243,25 @@ async def work_session(args, status, stop, stopping):
     class FixRevoked(Exception):
         pass
 
-    def check_delivery(sequence):
+    class FixExpired(Exception):
+        pass
+
+    def check_delivery(sequence, expires_at):
         # Normal updates need not cancel an earlier send. A withdrawal between
         # updates must still be observed if a newer fix has replaced it.
         _, current = read_fix(fix_file)
-        if (validate_fix(current, args.run_id, args.mode, elapsed_time()) is None
-                or current['sequence'] < sequence or current.get('revoked_through', -1) >= sequence):
+        if (not isinstance(current, dict) or type(current.get('sequence')) is not int
+                or current['sequence'] < sequence or current.get('unavailable') is not None
+                or type(current.get('revoked_through', -1)) is not int
+                or current.get('revoked_through', -1) >= sequence):
+            raise FixRevoked()
+        now = elapsed_time()
+        if now >= expires_at:
+            raise FixExpired()
+        if validate_fix(current, args.run_id, args.mode, now) is None:
             raise FixRevoked()
 
-    async def interruptible(coro, timeout, *, delivery=None):
+    async def interruptible(coro, timeout, *, delivery=None, expires_at=None):
         task = asyncio.create_task(coro)
         deadline = loop.time() + timeout
         try:
@@ -240,12 +269,14 @@ async def work_session(args, status, stop, stopping):
                 if stopping():
                     raise StopRequested()
                 if delivery is not None:
-                    check_delivery(delivery)
+                    check_delivery(delivery, expires_at)
                 interval = .1 if delivery is not None else .25
                 done, _ = await asyncio.wait({task}, timeout=min(interval, max(0, deadline - loop.time())))
                 if task in done:
                     return await task
                 if loop.time() >= deadline:
+                    if delivery is not None:
+                        raise FixExpired()
                     raise TimeoutError()
         finally:
             if not task.done():
@@ -365,9 +396,32 @@ async def work_session(args, status, stop, stopping):
                             await clear()
                     else:
                         seq, lat, lon = fix
+                        if (applied_sequence is not None and status.data['clear_pending']
+                                and raw_fix.get('revoked_through', -1) >= applied_sequence):
+                            status.write(state='stale')
+                            await clear()
+                            applied_sequence = None
+                            continue
                         if applied_sequence is None or seq > applied_sequence:
                             # Durable write precedes any call which might inject a position.
+                            had_live_position = status.data['clear_pending']
                             set_pending(True)
+                            # The collector may advance while the pending write is
+                            # in progress. Prefer its newest still-fresh sample,
+                            # but honor any withdrawal before sending it.
+                            _, latest = read_fix(fix_file)
+                            latest_fix = validate_fix(latest, args.run_id, args.mode, elapsed_time())
+                            if latest_fix is not None:
+                                boundary = latest.get('revoked_through', -1)
+                                if (boundary >= seq or (had_live_position and applied_sequence is not None
+                                                        and boundary >= applied_sequence)):
+                                    status.write(state='stale')
+                                    await clear()
+                                    applied_sequence = None
+                                    continue
+                                if latest_fix[0] > seq:
+                                    raw_fix = latest
+                                    seq, lat, lon = latest_fix
                             source = raw_fix['source']
                             sample_time = raw_fix['received_monotonic'] - raw_fix['age_at_receive_ms'] / 1000
                             if source in ('inertial', 'ble_lns'):
@@ -375,15 +429,21 @@ async def work_session(args, status, stop, stopping):
                             expires = sample_time + SOURCE_MAX_AGE.get(source, MAX_AGE)
                             set_timeout = expires - elapsed_time()
                             if set_timeout <= 0:
+                                expiry_log.record(elapsed_time())
                                 status.write(state='stale')
                                 await clear()
                             else:
                                 try:
-                                    await interruptible(location.set(lat, lon), set_timeout, delivery=seq)
-                                    check_delivery(seq)
+                                    await interruptible(location.set(lat, lon), set_timeout, delivery=seq, expires_at=expires)
+                                    check_delivery(seq, expires)
+                                except FixExpired:
+                                    expiry_log.record(elapsed_time())
+                                    status.write(state='stale')
+                                    await clear()
+                                    continue
                                 except FixRevoked:
                                     # Cancellation alone cannot guarantee the device did not
-                                    # receive the set. Do not publish a receipt for this point.
+                                    # receive the set. Clear before sending a newer point.
                                     status.write(state='stale')
                                     await clear()
                                     continue
@@ -402,6 +462,7 @@ async def work_session(args, status, stop, stopping):
                                              connected=connected, last_error=None, **receipt)
                                 require_transport()
                                 if expired:
+                                    expiry_log.record(elapsed_time())
                                     await clear()
                                 backoff = 2
                         elif status.data['clear_pending']:
@@ -418,7 +479,10 @@ async def work_session(args, status, stop, stopping):
                 pass
             except Exception as exc:
                 first_error = type(exc).__name__
-                logging.warning('connection cycle failed: %s', first_error)
+                if isinstance(exc, TimeoutError):
+                    logging.warning('connection cycle failed: %s (transport_timeout)', first_error)
+                else:
+                    logging.warning('connection cycle failed: %s', first_error)
                 status.write(state='reconnecting', connected=False, last_error=first_error)
             finally:
                 userspace_tunnel._create_no_root_tunnel_provider = initial_provider
@@ -451,6 +515,7 @@ async def work_session(args, status, stop, stopping):
                      last_error='ClearUnconfirmed' if pending else status.data['last_error'])
     finally:
         userspace_tunnel._create_no_root_tunnel_provider = initial_provider
+        expiry_log.flush()
 
 
 def main():

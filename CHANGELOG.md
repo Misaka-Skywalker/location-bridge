@@ -2,6 +2,14 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 1.1.4-test.2 (build 43)
+
+- Smooth the ground velocity vector during pushback and slow taxi. Pro POS shows **FILT GS** and **FILT TRK**, while GNSS retains the raw observations.
+- Compare recent GNSS travel with time-matched inertial readings. Carry established takeoff acceleration, gradual braking and taxi turns briefly through a loss of fixes. Isolate phone handling and resume integration once the phone settles.
+- Blend relative heading into confirmed fixed-mount turns when both halves of the observation agree with the gyro. Recover missed bank entry during confirmation. Validate isolated GPS returns against the previous measured track after long outages. On supported phones, consistent NMEA observations can correct INS velocity.
+- Press **CLR** to dismiss a white **LINK** message on the Pro scratchpad. An expired send can clear the old point and reuse a healthy connection during INS handover.
+- Disconnect before upgrading. After installing the APK, update the Termux components in the final **Settings → Setup** step before reconnecting.
+
 ## 1.1.3
 
 - Build 41 improves tracking through long GNSS outages. After a large phone rotation, the helper rechecks shallow turns. At lower sample rates, strong sustained turns can survive a single missing gyro pairing.

@@ -35,6 +35,7 @@ final class GnssMotionTrend {
         Point newer=it.next();
         int left=0,right=0,steps=0;
         double fastest=speed,largestRise=0,largestDrop=0;
+        Point recentStart=latest;
         while (it.hasNext()) {
             Point older=it.next();
             steps++;
@@ -48,6 +49,7 @@ final class GnssMotionTrend {
             largestRise=Math.max(largestRise,newer.speed-older.speed);
             largestDrop=Math.max(largestDrop,older.speed-newer.speed);
             double span=(anchor-older.time)/(double)S;
+            if (span<=2.5) recentStart=older;
             double yaw=Math.IEEEremainder(course-older.course,360);
             double dv=speed-older.speed;
             if (span>=2.9 && fastest<=15 && turn==0 && Math.abs(yaw)>=Math.max(4,2*Math.hypot(error,older.error))
@@ -60,6 +62,11 @@ final class GnssMotionTrend {
                 acceleration=Math.copySign(Math.min(2,Math.abs(dv/span)),dv);
             newer=older;
         }
+        // The last two seconds may already be level while an older speed
+        // increase or decrease is still present in the four-second window.
+        double tail=(anchor-recentStart.time)/(double)S;
+        if (tail>=1.25 && (speed-recentStart.speed)*Math.signum(acceleration)<.25*tail*Math.abs(acceleration))
+            acceleration=0;
     }
 
     boolean supportsTurn(double rate,long time) {

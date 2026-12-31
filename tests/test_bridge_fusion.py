@@ -115,6 +115,23 @@ class ValidationTests(unittest.TestCase):
             bad=snapshot(); bad['sample']=dict(value['sample'],**change)
             with self.subTest(change=change), self.assertRaises(ValueError): fusion.validate_snapshot(bad)
 
+    def test_inertial_age_uses_shared_boot_clock_not_total_request_time(self):
+        from bridge_worker import validate_fix
+        value = snapshot()
+        value['sample'].update(source='inertial', elapsed_realtime_nanos=119_990_000_000,
+            accuracy_m=25, accuracy_kind='model_estimate', anchor_source='gps',
+            anchor_elapsed_realtime_nanos=117_990_000_000, prediction_age_ms=2000)
+        # Most request latency occurred before Android made this snapshot.
+        fix, _ = fusion.parse_snapshot(value, 'run', 1, 120.01, .6)
+        self.assertIsNotNone(fix)
+        self.assertAlmostEqual(fix['age_at_receive_ms'], 20, places=5)
+        self.assertIsNotNone(validate_fix(fix, 'run', 'fusion', 120.02))
+        boundary, _ = fusion.parse_snapshot(value, 'run', 2, 120.49, .5)
+        self.assertIsNotNone(boundary)
+        self.assertAlmostEqual(boundary['age_at_receive_ms'], 500, places=5)
+        # A genuinely old sample is still ineligible regardless of roundtrip.
+        self.assertEqual(fusion.parse_snapshot(value, 'run', 1, 120.491, .5), (None, None))
+
     def test_manual_ins_priority_requires_valid_propagation_and_is_forwarded(self):
         value = snapshot()
         sample = value['sample']

@@ -8,6 +8,10 @@ final class DashboardCatalog {
     private static final Map<String, String[]> TEXT = new HashMap<>();
 
     static {
+        add("平滑地速","Filtered ground speed","平滑化対地速度","평활 대지속도","Сглаженная путевая скорость","Velocidad sobre el suelo filtrada");
+        add("平滑真航迹角","Filtered true track","平滑化真航跡角","평활 진항적각","Сглаженный истинный путевой угол","Derrota verdadera filtrada");
+        add("已隔离手机移动","Phone motion filtered","端末の動きを除外中","휴대폰 움직임 필터링 중","Движение телефона отфильтровано","Movimiento del teléfono filtrado");
+        add("NMEA 速度辅助","NMEA velocity aid","NMEA 速度補正","NMEA 속도 보정","Скорость по NMEA","Velocidad asistida por NMEA");
         add("固定安装增强","Fixed-mount assistance","固定時の補正強化","고정 장착 보조","Усиление при фиксации","Asistencia con soporte fijo");
         add("固定手机时增强加减速与转弯响应。手持时请关闭，以免把手机转动当成转弯。",
                 "Improves response to acceleration, braking and turns when mounted. Turn off for handheld use. Phone rotation may be mistaken for a turn.",

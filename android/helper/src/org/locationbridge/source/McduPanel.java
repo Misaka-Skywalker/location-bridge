@@ -30,7 +30,8 @@ final class McduPanel extends DashboardPanel {
     private final TextView posLight, insLight, linkLight, logLight, fixLight;
     private final LinearLayout display;
     private int selectedRow=-1;
-    private String linkStatus="",failure;
+    private String failure;
+    private boolean linkSummary;
     private final boolean paired;
     // Retained only by the live activity, never written into preferences, logs or saved state.
     static final class Memory {
@@ -286,12 +287,11 @@ final class McduPanel extends DashboardPanel {
         if(failure!=null) standby="CHECK STATUS";
         String event=showingCommand()?Long.toString(commandTime()):cleanup||linkError
                 ?str(report,"run_id","")+"/"+str(report,"issue",""):"";
-        memory.pad.update(standby,failure!=null?"":event,cleanup || failure!=null);
-        linkStatus="";
-        if(standby.isEmpty() && fresh && report.optBoolean("connected")){
-            int total=report.optInt("target_count",1);
-            linkStatus="LINK "+report.optInt("connected_count",1)+"/"+total+"   "+str(report,"transport","").toUpperCase(java.util.Locale.ROOT);
-        }
+        linkSummary=standby.isEmpty() && fresh && report.optBoolean("connected");
+        if(linkSummary) {
+            memory.pad.updateLink(report.optInt("connected_count",1),report.optInt("target_count",1),
+                    str(report,"transport",""),str(report,"run_id",""));
+        } else memory.pad.update(standby,failure!=null?"":event,cleanup || failure!=null);
         refreshScratch();
     }
     private void refreshScratch(){
@@ -303,7 +303,7 @@ final class McduPanel extends DashboardPanel {
             }
         }
         String line=memory.pad.alert(selectedRow>=0);
-        int color=AMBER;
+        int color=linkSummary?WHITE:AMBER;
         if(line.isEmpty() && selectedRow>=0){
             Cell l=cells[selectedRow*2],r=cells[selectedRow*2+1];
             line=l.name+"   "+r.name;
@@ -312,7 +312,7 @@ final class McduPanel extends DashboardPanel {
             if(columns>McduFormat.WIDTH) line=l.legend()+"  "+r.legend();
             color=CYAN;
         }else if(line.isEmpty()){
-            line=memory.pad.entry().isEmpty()?linkStatus:memory.pad.entry();
+            line=memory.pad.entry();
             color=WHITE;
         }
         scratch.setTextColor(color);

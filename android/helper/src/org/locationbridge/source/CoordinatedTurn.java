@@ -23,17 +23,28 @@ final class CoordinatedTurn {
     private static final class Sample {
         final long time,evidenceStart;
         final double yaw, east, north;
-        Sample(long time, long evidenceStart, double yaw, double east, double north) {
-            this.evidenceStart=evidenceStart; this.time=time; this.yaw=yaw; this.east=east; this.north=north;
+        final float[] rotation;
+        Sample(long time, long evidenceStart, double yaw, double east, double north, float[] rotation) {
+            this.evidenceStart=evidenceStart; this.time=time; this.rotation=rotation; this.yaw=yaw; this.east=east; this.north=north;
         }
     }
 
     static final class Evidence {
         final double rate, horizontal, stableRate, stableHorizontal, east, north, stableEast, stableNorth;
-        final boolean settling;
+        final boolean settling,headingAgrees;
+        final long observedAt;
+        private final double headingCorrection;
+        Evidence(double rate,double east,double north,double stableRate,double stableEast,double stableNorth,boolean settling) {
+            this(rate,east,north,stableRate,stableEast,stableNorth,settling,false,0);
+        }
         Evidence(double rate, double east, double north, double stableRate, double stableEast, double stableNorth,
-                 boolean settling) {
-            this.settling=settling;
+                 boolean settling,boolean headingAgrees,long observedAt) {
+            this(rate,east,north,stableRate,stableEast,stableNorth,settling,headingAgrees,observedAt,0);
+        }
+        private Evidence(double rate,double east,double north,double stableRate,double stableEast,double stableNorth,
+                         boolean settling,boolean headingAgrees,long observedAt,double headingCorrection) {
+            this.headingCorrection=headingCorrection;
+            this.settling=settling; this.headingAgrees=headingAgrees; this.observedAt=observedAt;
             this.rate=rate;
             this.east=east;
             this.north=north;
@@ -62,39 +73,61 @@ final class CoordinatedTurn {
             return recentSide<-.15 && stableSide<-.15;
         }
 
+        boolean bankMatches(double speed) {
+            if (!sustained()) return false;
+            double ratio=stableHorizontal/Math.abs(stableRate);
+            double expected=speed*Math.abs(stableRate)/GRAVITY;
+            return ratio>=Math.max(.035,.35*expected) && ratio<=.55+1.5*expected;
+        }
+
         double rateAt(double speed,double observedLateral,double previousRate,boolean gpsSupport) {
-            if (speed<45 || speed*Math.abs(rate)>8) return 0;
+            return rateAt(speed,observedLateral,previousRate,gpsSupport,false);
+        }
+
+        double rateAt(double speed,double observedLateral,double previousRate,boolean gpsSupport,
+                      boolean continuingCorroboration) {
+            boolean firm=headingAgrees && !settling && Math.abs(stableRate)>=STRONG_TURN
+                    && (bankMatches(speed) || continuingCorroboration);
+            if (speed<45 || speed*Math.abs(rate)>(firm?11:8)) return 0;
             if (settling && !gpsSupport && Math.abs(stableRate)<STRONG_TURN) return 0;
             double ratio=horizontal/Math.abs(rate);
             double expected=speed*Math.abs(rate)/GRAVITY;
             boolean continuing=previousRate*rate>0 && sustained() && ratio>=Math.max(.035,.35*expected);
-            if (!gpsSupport && !continuing) {
-                if (!sustained()) return 0;
-                double stableRatio=stableHorizontal/Math.abs(stableRate);
-                double stableExpected=speed*Math.abs(stableRate)/GRAVITY;
-                // Lateral force tilts the apparent vertical by an amount that
-                // scales with speed and turn rate, even in shallow banks.
-                if (stableRatio<Math.max(.035,.35*stableExpected) || stableRatio>.55+1.5*stableExpected) return 0;
+            // A short bridge of an already corroborated turn relaxes only the
+            // lower tilt bound. Excessive tilt still cannot supply evidence.
+            if (!gpsSupport && !continuing && !bankMatches(speed)) {
+                if (!continuingCorroboration || !sustained()
+                        || stableHorizontal/Math.abs(stableRate)>.55+1.5*speed*Math.abs(stableRate)/GRAVITY)
+                    return 0;
             }
             // Bound the tilt correction during changes in bank. The smoothed
             // current yaw follows roll-in and roll-out without the long-window lag.
             double tilt=Math.min(.5,Math.min(ratio,expected));
             double corrected=rate*Math.hypot(1,tilt);
+            // Speed can be overestimated after prolonged loss. Limit the
+            // implied lateral force only when both rate and heading agree.
+            if (firm) corrected=Math.copySign(Math.min(Math.abs(corrected),8/speed),corrected);
             double lateral=speed*Math.abs(corrected);
             double agreeingAcceleration=Math.copySign(1,corrected)*observedLateral;
-            if (Math.abs(corrected)>MAX_RATE || lateral>8 || agreeingAcceleration<-.25
+            if (Math.abs(corrected)>MAX_RATE || (!firm && lateral>8) || agreeingAcceleration<-.25
                     || agreeingAcceleration>=.85*lateral) return 0;
+            // Never use heading to pass a gyro, bank or lateral-force check.
+            if (firm && !gpsSupport && headingCorrection!=0) {
+                double limit=Math.min(MAX_RATE,8/speed);
+                corrected=Math.copySign(Math.min(limit,Math.abs(corrected+headingCorrection)),corrected);
+                if (agreeingAcceleration>=.85*speed*Math.abs(corrected)) return 0;
+            }
             return corrected;
         }
     }
 
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
     private Evidence confirmed;
-    private long lastHandling,lastCallback;
+    private long lastHandling,lastCallback,lastUntrusted;
     private int missingPairs;
 
     void reset() {
-        lastHandling=lastCallback=0;
+        lastHandling=lastCallback=lastUntrusted=0;
         clearWindow();
     }
 
@@ -108,8 +141,54 @@ final class CoordinatedTurn {
         return nanos>=MIN_SLOW_CALLBACK && nanos<=MAX_GAP;
     }
 
-    Evidence observe(long time, double yaw, double east, double north, double acceleration, double spin) {
+    Evidence observe(long time,double yaw,double east,double north,double acceleration,double spin) {
+        return observe(time,yaw,east,north,acceleration,spin,null);
+    }
+
+    private static double dotRows(float[] first,int a,float[] last,int b) {
+        return (double)first[a]*last[b]+(double)first[a+1]*last[b+1]+(double)first[a+2]*last[b+2];
+    }
+
+    private static boolean relativePoseAgrees(Sample first,Sample last,double yawRate) {
+        if (first.rotation==null || last.rotation==null) return false;
+        return relativePoseAgrees(first.rotation,last.rotation,yawRate*(last.time-first.time)/Selector.SECOND,.6);
+    }
+
+    private static double relativeYaw(float[] a,float[] b) {
+        // Compare relative yaw only. The unknown facing direction cancels.
+        // Require the apparent vertical to have stayed nearly the same.
+        if (a==null || b==null || a.length!=9 || b.length!=9 || dotRows(a,6,b,6)<Math.cos(Math.toRadians(6))) return Double.NaN;
+        return Math.atan2(dotRows(a,3,b,0)-dotRows(a,0,b,3),
+                dotRows(a,0,b,0)+dotRows(a,3,b,3));
+    }
+
+    static boolean relativePoseAgrees(float[] a,float[] b,double expected,double tolerance) {
+        double delta=relativeYaw(a,b);
+        return delta*expected>0 && Math.abs(delta)>=Math.toRadians(1.5)
+                && Math.abs(delta-expected)<=Math.max(Math.toRadians(1),tolerance*Math.abs(expected));
+    }
+
+    // Use relative rotation, never the absolute phone heading. Both halves must
+    // agree with projected yaw: a magnetic step can mimic a turn across one window.
+    static double blendedYaw(float[] start,float[] middle,float[] end,long span,long split,double gyro,boolean known) {
+        if (split<=0 || split>=span) return gyro;
+        double a=relativeYaw(start,middle), b=relativeYaw(middle,end);
+        double limit=.20*Math.abs(gyro);
+        if (!(Math.abs(a*Selector.SECOND/split-gyro)<=limit
+                && Math.abs(b*Selector.SECOND/(span-split)-gyro)<=limit)) return gyro;
+        // The rotation vector also uses the gyro. Bound its influence, especially
+        // when Android reports no heading error estimate.
+        return gyro+(known?.4:.2)*((a+b)*Selector.SECOND/span-gyro);
+    }
+
+    Evidence observe(long time,double yaw,double east,double north,double acceleration,double spin,float[] pose) {
+        return observe(time,yaw,east,north,acceleration,spin,pose,false);
+    }
+
+    Evidence observe(long time,double yaw,double east,double north,double acceleration,double spin,float[] pose,
+                     boolean trustHeading) {
         if (lastCallback!=0 && time<=lastCallback) reset();
+        if (!trustHeading) lastUntrusted=time;
         long previousCallback=lastCallback;
         lastCallback=time;
         if (Double.isFinite(spin) && spin>=HANDLING_SPIN) lastHandling=time;
@@ -138,7 +217,7 @@ final class CoordinatedTurn {
             return confirmed;
         }
         missingPairs=0;
-        samples.addLast(new Sample(time,evidenceStart,yaw,east,north));
+        samples.addLast(new Sample(time,evidenceStart,yaw,east,north,pose==null || pose.length!=9 ? null : pose.clone()));
         while (samples.size()>768 || time-samples.getFirst().time>WINDOW) samples.removeFirst();
         confirmed=null;
         long start=samples.getFirst().time, span=time-start;
@@ -149,7 +228,9 @@ final class CoordinatedTurn {
         long previous=start;
         double support=0,firstSupport=0,recentSupport=0;
         boolean sparse=false;
+        Sample middle=samples.getFirst();
         for (Sample s : samples) {
+            if (s.time<=start+span/2) middle=s;
             long left=Math.max(previous,s.evidenceStart);
             sparse|=left>previous;
             double dt=(s.time-left)/(double)span;
@@ -190,10 +271,23 @@ final class CoordinatedTurn {
         double noiseLimit=Math.min(MAX_YAW_NOISE,Math.abs(z)+Math.toRadians(.15));
         boolean stable=fullWindow && Math.abs(z)>=MIN_RATE && Math.abs(z)<=MAX_RATE
                 && halfDifference<=.65*Math.abs(z) && zz-z*z<=noiseLimit*noiseLimit;
+        boolean heading=stable && relativePoseAgrees(samples.getFirst(),samples.getLast(),z);
+        // The relative orientation and gyroscope share sensors. Require
+        // direction agreement across both windows before smoothing noisy yaw.
+        if (heading && lastHandling==0 && Math.abs(z)>=STRONG_TURN && recent*z>0
+                && Math.abs(recent-z)<.65*Math.abs(z) && Math.abs(recent)<MAX_RATE
+                && Math.abs(yaw)<Math.toRadians(6)) {
+            double stableYaw=start>lastUntrusted ? blendedYaw(samples.getFirst().rotation,middle.rotation,pose,span,
+                    middle.time-start,z,true) : z;
+            double mixed=recent+.7*(z-recent);
+            confirmed=new Evidence(mixed,recentEast,recentNorth,z,e,n,false,true,time,.7*(stableYaw-z));
+            return confirmed;
+        }
         double recentNoiseLimit=Math.min(MAX_YAW_NOISE,.6*Math.abs(recent)+Math.toRadians(.12));
         if (Math.abs(recent)<MIN_RATE || Math.abs(recent)>MAX_RATE
                 || recent*yaw<=0 || recentSquare-recent*recent>recentNoiseLimit*recentNoiseLimit) return null;
-        confirmed=new Evidence(recent,recentEast,recentNorth,stable?z:0,e,n,lastHandling!=0);
+        confirmed=new Evidence(recent,recentEast,recentNorth,stable?z:0,e,n,lastHandling!=0,
+                heading,time);
         return confirmed;
     }
 }
