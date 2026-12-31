@@ -440,7 +440,7 @@ final class DeadReckoning {
         else bias.observeSample(elapsed,accelerationEast,accelerationNorth,accelerationMagnitude,angularSpeed,calibrationPose);
         // A delayed GNSS anchor replays the motion and course evidence available at sampling time.
         CoordinatedTurn.Evidence turn=turns.observe(elapsed,clockwiseRate,rateEast,rateNorth,
-                handling?Double.NaN:accelerationMagnitude,angularSpeed,restPose,fixedMount && calibrationPose!=null);
+                handling?Double.NaN:accelerationMagnitude,angularSpeed,restPose,fixedMount && calibrationPose!=null,fixedMount);
         double east=leveledRaw?accelerationEast:accelerationEast-bias.eastAt(elapsed);
         double north=leveledRaw?accelerationNorth:accelerationNorth-bias.northAt(elapsed);
         boolean disturbance=handling || lastDisturbance>0 && elapsed-lastDisturbance<DISTURBANCE_HOLD;
@@ -496,6 +496,24 @@ final class DeadReckoning {
         double n=WGS84_A/Math.sqrt(denom);
         return new double[]{lat+Math.toDegrees(north/m),wrap(lon+Math.toDegrees(east/(n*Math.cos(mid))))};
     }
+    // The first bank-confirmation window can omit part of the arc. Compare the
+    // projected gyro rate with the turn already present in the velocity history,
+    // including lateral acceleration and previous corrections. Never start a turn here.
+    private double recoverTurnLag(double rate,double stableRate,double speed) {
+        Position first=positions.peekFirst();
+        if (first==null || first.time<velocityAppliedAt || first.time<lastBankVeto
+                || Math.hypot(first.eastVelocity,first.northVelocity)<45) return rate;
+        double span=(lastSensor-first.time)/(double)S;
+        if (span<1.5 || Math.abs(rate-stableRate)>.4*Math.abs(stableRate)) return rate;
+        double swept=Math.atan2(first.northVelocity*velocityEast-first.eastVelocity*velocityNorth,
+                first.eastVelocity*velocityEast+first.northVelocity*velocityNorth);
+        double missing=stableRate-swept/span;
+        if (missing*rate<=0 || swept*rate<0) return rate;
+        double limit=Math.min(Math.toRadians(3.5),8/speed);
+        double extra=Math.min(.5*Math.abs(rate),Math.abs(missing));
+        return Math.copySign(Math.min(limit,Math.abs(rate)+extra),rate);
+    }
+
     private boolean integrate(Frame frame,Frame previous) {
         long elapsed=frame.time;
         long interval=elapsed-lastSensor;
@@ -560,6 +578,9 @@ final class DeadReckoning {
             if (!veto) airborneRate=frame.turn.rateAt(speed,observedLateral,turnRate,gpsSupport,shortBridge);
             if (airborneRate!=0 && frame.gpsTurn!=null && frame.turn.sustained())
                 airborneRate=frame.gpsTurn.alignedRate(elapsed,airborneRate,speed);
+            if (fixedMount && airborneRate!=0 && !opposingBank && !gpsSupport && !frame.turn.settling
+                    && frame.turn.observedAt==elapsed && frame.turn.bankMatches(speed))
+                airborneRate=recoverTurnLag(airborneRate,frame.turn.stableRate,speed);
         }
         if (frame.coasting || frame.turn!=null && frame.turn.settling) lastCorroboratedTurn=0;
         if (!opposingBank) bankOppositionNanos=Math.max(0,bankOppositionNanos-interval);

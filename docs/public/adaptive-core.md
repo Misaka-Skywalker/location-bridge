@@ -4,7 +4,7 @@
 
 The Android helper selects a position using location and motion sensors. The iPad or iPhone receives latitude and longitude. The dashboard displays the source, accuracy and motion data.
 
-## Motion corrections in build 43
+## Motion corrections in build 44
 
 **Pushback and taxi.** At low speeds, the helper smooths east and north velocity when speed or track is uncertain and gradually corrects position residuals. Sustained reverse motion and coordinate changes can confirm a reversal. POS shows filtered values. GNSS keeps the original speed and track. The nose can point opposite to the direction of travel during pushback.
 
@@ -184,6 +184,8 @@ From 2.5 m/s to just below 45 m/s, the helper can supplement a weak lateral sign
 After four or more consecutive high-quality GPS alignments at 45 m/s or more spanning at least three seconds, the helper checks track accuracy, recent direction and track change across the window. Fresh evidence can suppress conflicting turn assistance or support a turn consistent with the measured change in course. Suppression expires 1.5 seconds after the latest fix. Matching GNSS evidence can support a sustained turn for up to four seconds. Each `navigation` record includes the proposed rate in `turn_candidate_deg_s` and the outcome in `turn_check` and `turn_suppressed`.
 
 At ground speeds of at least 45 m/s, coordinated-turn assistance uses the standard rotation vector, linear acceleration and recent calibrated gyroscope data. It estimates the turn rate from steady yaw over the latest half-second with a bounded tilt correction. To start assistance without supportive GNSS evidence, the helper checks roughly three seconds of rotation and whether the tilt agrees with the expected lateral force. When the measured lateral acceleration already explains the turn, the ordinary acceleration update applies. When assistance fills in missing lateral acceleration, it rotates the ground-velocity vector, keeps the measured acceleration along the track and accounts for the added correction in the modeled uncertainty.
+
+With fixed-mount enhancement on, a stable three-second gyro average can replace a noisy or weak half-second estimate if both windows agree in direction and rate. Below the normal yaw threshold, this can only continue a turn in the same direction. In a confirmed bank without GNSS support, the helper compares gyro yaw with the actual change in ground velocity direction over the last 1.5–2 seconds. It can increase the accepted rate by at most half to recover a shortfall, still subject to the turn-rate and lateral-force limits. The Android rotation vector is not an independent compass reading or a measurement of ground track.
 
 The [FAA discussion of turn rate](https://www.faa.gov/sites/faa.gov/files/FAA-H-8083-25C.pdf#page=135) uses true airspeed. The helper has no airspeed or wind input and uses ground speed for an approximate consistency check. Wind and phone movement can make device rotation differ from the change in ground track. The helper can miss a turn, detect one late or report one in error. In snapshot `inertial.position` and logged `ins`, `turn_assist_deg_s` gives the applied rate in degrees per second. Positive means clockwise. Zero means the helper applied no turn assistance.
 

@@ -57,6 +57,11 @@ public final class RelativeHeadingTurnTest {
             throw new AssertionError("do not override GPS or trust a partial window");
         double gyro=sign*Math.toRadians(2);
         float[] start=pose(0), end=pose(gyro*4.4);
+        // A fused-heading reset can look like half a revolution with unchanged tilt.
+        float[] jump=pose(gyro*4-sign*Math.toRadians(179));
+        if (CoordinatedTurn.relativePoseAgrees(start,jump,gyro*4,.6)
+                || CoordinatedTurn.blendedYaw(start,pose(gyro*2.2),jump,4*S,2*S,gyro,true)!=gyro)
+            throw new AssertionError("a magnetic heading reset must not steer the track");
         double unknown=CoordinatedTurn.blendedYaw(start,pose(gyro*2.2),end,4*S,2*S,gyro,false);
         if (Math.abs(unknown/gyro-1.02)>1e-6) throw new AssertionError("limited gain without accuracy");
         for (float[] middle:new float[][]{null,start,pose(-gyro*2),end}) {

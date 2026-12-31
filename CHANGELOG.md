@@ -2,6 +2,11 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 1.1.4-test.3 (build 44)
+
+- Keep confirmed shallow turns through brief vibration with a fixed mount. A weak yaw signal can continue an existing turn but cannot start or reverse one.
+- Recover part of a missed turn from recent changes in ground track without GNSS support. Phone handling, lateral force and relative heading checks still apply.
+
 ## 1.1.4-test.2 (build 43)
 
 - Smooth the ground velocity vector during pushback and slow taxi. Pro POS shows **FILT GS** and **FILT TRK**, while GNSS retains the raw observations.

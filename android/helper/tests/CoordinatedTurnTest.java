@@ -287,7 +287,73 @@ public final class CoordinatedTurnTest {
                 "sustained matching bank restores turn assistance");
     }
 
+    private static void fixedMountRecovery() {
+        for (int sign:new int[]{-1,1}) {
+            double yaw=sign*Math.toRadians(.6),tilt=SPEED*yaw*yaw/9.80665;
+            double[] angles=new double[2];
+            for (int mode=0;mode<2;mode++) {
+                DeadReckoning ins=new DeadReckoning();
+                ins.setFixedMount(mode==1);
+                anchor(ins,START,START,SPEED);
+                for (int i=1;i<=240;i++) {
+                    long t=START+i*STEP;
+                    frame(ins,t,yaw,tilt,yaw*i/20,0,0);
+                    DeadReckoning.Prediction p=ins.observeEstimate(t);
+                    if (i<=55) near(p.turnRateDegreesPerSecond,0,0,"no correction before confirmation");
+                    check(Math.abs(p.turnRateDegreesPerSecond)<.91,"bounded recovery");
+                    if (i==240) angles[mode]=sign*Math.IEEEremainder(p.bearingDegrees,360);
+                }
+            }
+            check(angles[1]>angles[0]+.2 && angles[1]<7.21,"recover missing arc, not a permanent gain");
+
+            for (boolean fixed:new boolean[]{false,true}) {
+                CoordinatedTurn filter=new CoordinatedTurn();
+                CoordinatedTurn.Evidence e=null;
+                for (int i=0;i<=60;i++) {
+                    double sample=i==60?-yaw:yaw;
+                    e=filter.observe(START+i*STEP,sample,tilt,0,0,Math.hypot(sample,tilt),null,false,fixed);
+                }
+                if (!fixed) check(e==null,"do not smooth a handheld reversal");
+                else {
+                    check(e!=null && e.rateAt(SPEED,0,0,false)*sign>0,"isolated vibration in confirmed bank");
+                    near(e.rateAt(SPEED,-sign,0,false),0,0,"lateral conflict still vetoes recovery");
+                    for (int i=61;i<=70;i++)
+                        e=filter.observe(START+i*STEP,0,0,0,0,0,null,false,true);
+                    check(e==null,"no trailing assistance after roll-out");
+                }
+            }
+        }
+    }
+
+    private static void shallowContinuation() {
+        for (int sign:new int[]{-1,1}) {
+            for (boolean fixed:new boolean[]{false,true}) {
+                CoordinatedTurn filter=new CoordinatedTurn();
+                CoordinatedTurn.Evidence e=null;
+                double yaw=sign*Math.toRadians(.24),tilt=SPEED*yaw*yaw/9.80665;
+                for (int i=0;i<=60;i++) {
+                    double sample=i<=50?yaw:.65*yaw;
+                    e=filter.observe(START+i*STEP,sample,tilt,0,0,Math.hypot(sample,tilt),null,false,fixed);
+                }
+                if (!fixed) {
+                    check(e==null,"handheld shallow turn retains the minimum rate");
+                    continue;
+                }
+                check(e!=null && e.rateAt(SPEED,0,yaw,false)*sign>0,"continue confirmed shallow turn");
+                near(e.rateAt(SPEED,0,0,false),0,0,"weak observation cannot start a turn");
+                near(e.rateAt(SPEED,0,-yaw,false),0,0,"weak observation cannot reverse a turn");
+                for (int i=61;i<=70;i++) {
+                    double sample=yaw*.65*(70-i)/10;
+                    e=filter.observe(START+i*STEP,sample,tilt,0,0,Math.hypot(sample,tilt),null,false,true);
+                }
+                check(e==null,"release a fading shallow turn");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        shallowContinuation();
+        fixedMountRecovery();
         requireRecoveryFromBankConflict();
         handlingRecovery();
         bankEvidenceSurvivesBriefNoise();

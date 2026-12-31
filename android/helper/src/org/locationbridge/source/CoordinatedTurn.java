@@ -34,15 +34,18 @@ final class CoordinatedTurn {
         final boolean settling,headingAgrees;
         final long observedAt;
         private final double headingCorrection;
+        private final boolean continuationOnly;
         Evidence(double rate,double east,double north,double stableRate,double stableEast,double stableNorth,boolean settling) {
             this(rate,east,north,stableRate,stableEast,stableNorth,settling,false,0);
         }
         Evidence(double rate, double east, double north, double stableRate, double stableEast, double stableNorth,
                  boolean settling,boolean headingAgrees,long observedAt) {
-            this(rate,east,north,stableRate,stableEast,stableNorth,settling,headingAgrees,observedAt,0);
+            this(rate,east,north,stableRate,stableEast,stableNorth,settling,headingAgrees,observedAt,0,false);
         }
         private Evidence(double rate,double east,double north,double stableRate,double stableEast,double stableNorth,
-                         boolean settling,boolean headingAgrees,long observedAt,double headingCorrection) {
+                         boolean settling,boolean headingAgrees,long observedAt,double headingCorrection,
+                         boolean continuationOnly) {
+            this.continuationOnly=continuationOnly;
             this.headingCorrection=headingCorrection;
             this.settling=settling; this.headingAgrees=headingAgrees; this.observedAt=observedAt;
             this.rate=rate;
@@ -86,6 +89,7 @@ final class CoordinatedTurn {
 
         double rateAt(double speed,double observedLateral,double previousRate,boolean gpsSupport,
                       boolean continuingCorroboration) {
+            if (continuationOnly && previousRate*rate<=0) return 0;
             boolean firm=headingAgrees && !settling && Math.abs(stableRate)>=STRONG_TURN
                     && (bankMatches(speed) || continuingCorroboration);
             if (speed<45 || speed*Math.abs(rate)>(firm?11:8)) return 0;
@@ -187,6 +191,11 @@ final class CoordinatedTurn {
 
     Evidence observe(long time,double yaw,double east,double north,double acceleration,double spin,float[] pose,
                      boolean trustHeading) {
+        return observe(time,yaw,east,north,acceleration,spin,pose,trustHeading,false);
+    }
+
+    Evidence observe(long time,double yaw,double east,double north,double acceleration,double spin,float[] pose,
+                     boolean trustHeading,boolean fixedMount) {
         if (lastCallback!=0 && time<=lastCallback) reset();
         if (!trustHeading) lastUntrusted=time;
         long previousCallback=lastCallback;
@@ -280,12 +289,21 @@ final class CoordinatedTurn {
             double stableYaw=start>lastUntrusted ? blendedYaw(samples.getFirst().rotation,middle.rotation,pose,span,
                     middle.time-start,z,true) : z;
             double mixed=recent+.7*(z-recent);
-            confirmed=new Evidence(mixed,recentEast,recentNorth,z,e,n,false,true,time,.7*(stableYaw-z));
+            confirmed=new Evidence(mixed,recentEast,recentNorth,z,e,n,false,true,time,.7*(stableYaw-z),false);
             return confirmed;
         }
         double recentNoiseLimit=Math.min(MAX_YAW_NOISE,.6*Math.abs(recent)+Math.toRadians(.12));
-        if (Math.abs(recent)<MIN_RATE || Math.abs(recent)>MAX_RATE
-                || recent*yaw<=0 || recentSquare-recent*recent>recentNoiseLimit*recentNoiseLimit) return null;
+        boolean noisy=recent*yaw<=0 || recentSquare-recent*recent>recentNoiseLimit*recentNoiseLimit;
+        if (Math.abs(recent)>MAX_RATE) return null;
+        boolean shallow=Math.abs(recent)<MIN_RATE;
+        if (noisy || shallow) {
+            // Vibration can reverse one sample or briefly hide a shallow turn.
+            // A sub-threshold half second may only continue an existing turn.
+            if (!fixedMount || !stable || lastHandling!=0 || recent*z<=0
+                    || Math.abs(recent-z)>=.5*Math.abs(z) || Math.abs(yaw)>=Math.toRadians(6)) return null;
+            confirmed=new Evidence(z,e,n,z,e,n,false,heading,time,0,shallow);
+            return confirmed;
+        }
         confirmed=new Evidence(recent,recentEast,recentNorth,stable?z:0,e,n,lastHandling!=0,
                 heading,time);
         return confirmed;

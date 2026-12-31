@@ -14,9 +14,9 @@
 python3 android/helper/build.py --sdk /path/to/android-sdk --build-tools 36.0.0
 ```
 
-也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，并用 `JAVA_HOME` 选择 JDK。1.1.4-test.2（构建 43）的输出为 `android/apks/location-bridge-source-1.1.4-test.2.apk`。请妥善保存本地签名密钥，后续覆盖更新已装 APK 时，Android 要求签名一致。CI 可通过 `--unsigned` 生成未签名 APK。源码归档不包含 SDK、密钥、APK 或生成的运行环境包。[下载预编译 APK 和安装指南](../../README.zh-CN.md#安装与连接)
+也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，并用 `JAVA_HOME` 选择 JDK。1.1.4-test.3（构建 44）的输出为 `android/apks/location-bridge-source-1.1.4-test.3.apk`。请妥善保存本地签名密钥，后续覆盖更新已装 APK 时，Android 要求签名一致。CI 可通过 `--unsigned` 生成未签名 APK。源码归档不包含 SDK、密钥、APK 或生成的运行环境包。[下载预编译 APK 和安装指南](../../README.zh-CN.md#安装与连接)
 
-升级到 1.1.4-test.2 前，先断开桥接并更新 APK。重新连接前，在官方配置向导最后一步同步更新 Termux 组件。工作进程在发送期间和报告成功前检查测点是否已撤销。多设备连接时，即使其他设备仍在发送，已停止设备的清除结果未确认也会触发提醒。桥接识别手动 INS 优先标记 `manual_ins_priority`，允许在持续 GNSS 校准间隙转发已经推算的惯导测点。助手通过 `stop --expected-run` 传入选择目标时记录的会话 ID，Termux 核对后才会发出停止请求。如果会话已变化，请重新选择目标。
+升级到 1.1.4-test.3 前，先断开桥接并更新 APK。重新连接前，在官方配置向导最后一步同步更新 Termux 组件。工作进程在发送期间和报告成功前检查测点是否已撤销。多设备连接时，即使其他设备仍在发送，已停止设备的清除结果未确认也会触发提醒。桥接识别手动 INS 优先标记 `manual_ins_priority`，允许在持续 GNSS 校准间隙转发已经推算的惯导测点。助手通过 `stop --expected-run` 传入选择目标时记录的会话 ID，Termux 核对后才会发出停止请求。如果会话已变化，请重新选择目标。
 
 构建 41 的快照保留最近一次手动拒选以及手动对准的单调时间。即使两个轮询之间发生了重新启用，或立即切换到其他位置，工作进程也可以撤销旧序号。普通状态更新最多每 200 毫秒写入一次，未变化的采集状态约每秒写入一次。位置文件、撤销标记、连接状态变化、清除责任和测试点计数独立处理。
 
