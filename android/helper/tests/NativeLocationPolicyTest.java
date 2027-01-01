@@ -111,7 +111,31 @@ public final class NativeLocationPolicyTest {
         check(source(policy,start+3*S).equals("gps"),"a missed update alone cannot switch the primary to fused");
     }
 
+    private static void incompleteCallbacks() {
+        long t=100*S;
+        for (String name:new String[]{"gps","fused","network"}) {
+            NativeLocationPolicy policy=new NativeLocationPolicy();
+            Selector.Fix first=fix(name,0,0,5,t);
+            check(policy.offer(first,t),"establish a good fix");
+            for (double accuracy:new double[]{Double.NaN,1200}) {
+                check(!policy.offer(fix(name,0,0,accuracy,t-S),t+S)
+                        && "out_of_order".equals(policy.lastOfferReason(name)),
+                        "old malformed callbacks cannot reset newer motion");
+            }
+            check(!policy.offer(fix(name,0,0,Double.NaN,t+S),t+S)
+                    && "no_accuracy".equals(policy.lastOfferReason(name)),"diagnose missing accuracy");
+            check(policy.selected(t+S)==first,"keep the original sample and age");
+            Selector.Fix next=fix(name,0,0,5,t+S/2);
+            check(policy.offer(next,t+S) && policy.selected(t+S)==next,
+                    "a failed callback cannot advance the provider cutoff");
+            long expiry=next.elapsed+("fused".equals(name)?5:10)*S;
+            check(!policy.offer(fix(name,0,0,Double.NaN,expiry),expiry)
+                    && policy.selected(expiry+1)==null,"no refresh from missing accuracy");
+        }
+    }
+
     public static void main(String[] args) {
+        incompleteCallbacks();
         cadenceReplay(20);
         cadenceReplay(252);
         delayedMovingReplay(250,250,35,false);

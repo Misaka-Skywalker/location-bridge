@@ -30,7 +30,9 @@ final class GyroLeveledAcceleration {
     }
 
     private final ArrayDeque<Sample> samples=new ArrayDeque<>();
-    private float[] gyroPose;
+    private float[] gyroPose, supportedPose;
+    private double supportedDeclination;
+    private Observation supportedForce;
     private long lastReference;
 
     void alignedAt(long time) { lastReference=time; }
@@ -60,7 +62,23 @@ final class GyroLeveledAcceleration {
             if (lastTime==0 || time-lastTime>150_000_000L) resetLevel();
             return null;
         }
-        if (raw.time==lastTime) return null;
+        if (raw.time==lastTime) {
+            // A faster linear stream may sample the same confirmed force twice.
+            // Never count it as new evidence or refresh alignment or release timers.
+            if (supportedForce!=null && time>lastTime && time-alignedAt<=MAX_LEVEL_AGE
+                    && !(sparseAt>0 && raw.time-sparseAt<=Selector.SECOND
+                        && lastReference>0 && time-lastReference>MAX_LEVEL_AGE)
+                    && declination==supportedDeclination && orientations.angularSpeedAt(time)<=MAX_SPIN
+                    && agrees(supportedForce.east,supportedForce.north,fusedEast,fusedNorth)) {
+                float[] pose=orientations.at(time);
+                if (pose!=null && norm(pose[6]-supportedPose[6],pose[7]-supportedPose[7],pose[8]-supportedPose[8])<=.013
+                        && norm(pose[0]-supportedPose[0],pose[1]-supportedPose[1],pose[2]-supportedPose[2])<=.013)
+                    return supportedForce;
+            }
+            supportedForce=null;
+            return null;
+        }
+        supportedForce=null;
         float[] fusedPose=orientations.at(raw.time);
         double spin=orientations.angularSpeedAt(raw.time);
         if (fusedPose==null || !(spin<=MAX_SPIN)) { resetLevel();return null; }
@@ -113,8 +131,8 @@ final class GyroLeveledAcceleration {
         // own cannot distinguish drift from a real change in specific force.
         boolean sparse=sparseAt>0 && raw.time-sparseAt<=Selector.SECOND;
         if ((sparse && (horizontal<.45 || lastReference>0 && time-lastReference>MAX_LEVEL_AGE))
-                || !changedForce || !(Math.abs(up)<=1.5 && horizontal<=5 && horizontal>=fused+.1)
-                || fused>.35 && trueEast*fusedEast+trueNorth*fusedNorth<-.2*horizontal*fused) {
+                || !changedForce || !(Math.abs(up)<=1.5 && horizontal<=5)
+                || !agrees(trueEast,trueNorth,fusedEast,fusedNorth)) {
             supportSince=0;return null;
         }
         if (supportSince==0 || supportEast*trueEast+supportNorth*trueNorth<.5*horizontal*Math.hypot(supportEast,supportNorth))
@@ -122,7 +140,15 @@ final class GyroLeveledAcceleration {
         supportEast=trueEast;supportNorth=trueNorth;
         if (raw.time-supportSince<SUPPORT_TIME) return null;
         lastSupported=raw.time;
-        return new Observation(trueEast,trueNorth,Math.hypot(horizontal,up));
+        supportedPose=fusedPose;
+        supportedDeclination=declination;
+        supportedForce=new Observation(trueEast,trueNorth,Math.hypot(horizontal,up));
+        return supportedForce;
+    }
+
+    private static boolean agrees(double east,double north,double fusedEast,double fusedNorth) {
+        double horizontal=Math.hypot(east,north), fused=Math.hypot(fusedEast,fusedNorth);
+        return horizontal>=fused+.1 && (fused<=.35 || east*fusedEast+north*fusedNorth>=-.2*horizontal*fused);
     }
 
     private boolean changedForceDirection(Sample raw) {
@@ -150,6 +176,7 @@ final class GyroLeveledAcceleration {
     private static double norm(double x,double y,double z) { return Math.hypot(Math.hypot(x,y),z); }
 
     private void resetLevel() {
+        supportedForce=null; supportedPose=null;
         gyroPose=null;alignmentSample=null;lastTime=quietSince=alignedAt=supportSince=lastSupported=0;
     }
 

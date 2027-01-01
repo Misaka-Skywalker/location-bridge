@@ -175,7 +175,37 @@ public final class GyroLeveledAccelerationTest {
         return recovered;
     }
 
+    private static void staggeredBraking() {
+        Sensors s=new Sensors();
+        s.align();
+        DeadReckoning ins=new DeadReckoning();
+        Selector.Fix fix=new Selector.Fix("gps",0,0,4,s.time,false,1_700_000_000_000L,1);
+        check(ins.anchor(fix,60,.1,0,1,s.time),"braking anchor");
+        float[] apparent=pitch(Math.atan2(-2.4,G));
+        // Linear acceleration at 50 Hz, fresh raw force at 25 Hz.
+        for (int i=0;i<600;i++) {
+            s.time+=20_000_000L;
+            s.orientations.addGyroscope(s.time,new float[3],10);
+            s.orientations.add(s.time,apparent);
+            if (i%2==0) s.leveled.addRaw(s.time,new float[]{0,-2.5f,G},16);
+            GyroLeveledAcceleration.Observation a=s.leveled.estimate(s.time,0,-.1,.1,0,s.orientations);
+            if (i<8) check(a==null,"repeated samples cannot shorten confirmation");
+            check(ins.acceleration(s.time,0,a==null?-.1:a.north,s.time),"asynchronous frame");
+        }
+        double speed=ins.estimate(s.time).speedMetersPerSecond;
+        check(Math.abs(speed-30)<.6,"staggered braking speed "+speed);
+        check(s.leveled.estimate(s.time+1,0,1,1,0,s.orientations)==null,"opposing force cancels hold");
+        check(s.leveled.estimate(s.time+2,0,-.1,.1,0,s.orientations)==null,"wait for a new raw sample");
+        s.sample(new float[]{0,-2.5f,G},apparent,0,-.1);
+        s.orientations.addGyroscope(s.time+10_000_000L,new float[]{1,0,0},10);
+        check(s.leveled.estimate(s.time+10_000_000L,0,-.1,.1,0,s.orientations)==null,"rotation cancels hold");
+        s.sample(new float[]{0,-2.5f,G},apparent,0,-.1);
+        s.orientations.add(s.time+1,pitch(0));
+        check(s.leveled.estimate(s.time+1,0,-.1,.1,0,s.orientations)==null,"tilt reset cancels hold");
+    }
+
     public static void main(String[] args) {
+        staggeredBraking();
         check(asynchronousRawAndGyro(1.5,0)>=15,"recover a sustained acceleration despite staggered callbacks");
         check(asynchronousRawAndGyro(.3,0)==0,"small low-rate tilt residual cannot establish a force correction");
         check(asynchronousRawAndGyro(1.5,30*Selector.SECOND)==0,

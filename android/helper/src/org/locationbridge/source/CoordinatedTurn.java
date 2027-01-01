@@ -8,7 +8,7 @@ import java.util.ArrayDeque;
  * All inputs are in the local level frame, in radians/s and m/s².
  */
 final class CoordinatedTurn {
-    private static final long WINDOW = 3 * Selector.SECOND;
+    static final long WINDOW = 3 * Selector.SECOND;
     private static final long RATE_WINDOW = 500_000_000L;
     private static final long MAX_GAP = 125_000_000L;
     private static final long MAX_PAIR_BRIDGE = 225_000_000L;

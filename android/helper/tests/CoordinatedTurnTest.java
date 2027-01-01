@@ -304,7 +304,10 @@ public final class CoordinatedTurnTest {
                     if (i==240) angles[mode]=sign*Math.IEEEremainder(p.bearingDegrees,360);
                 }
             }
-            check(angles[1]>angles[0]+.2 && angles[1]<7.21,"recover missing arc, not a permanent gain");
+            // Recover at least a quarter of the missing entry arc without overshoot.
+            double expected=Math.toDegrees(Math.abs(yaw))*12;
+            check(angles[1]-angles[0]>.25*(expected-angles[0]) && angles[1]<expected+.01,
+                    "use the full bank window to recover turn entry");
 
             for (boolean fixed:new boolean[]{false,true}) {
                 CoordinatedTurn filter=new CoordinatedTurn();

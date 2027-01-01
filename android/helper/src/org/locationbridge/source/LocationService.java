@@ -438,17 +438,8 @@ public final class LocationService extends Service {
             withdraw(name,issue,now);
             return;
         }
-        if (!loc.hasAccuracy()) {
-            if (recording) diagnostics.callback(name,now,loc.getElapsedRealtimeNanos(),Double.NaN,"no_accuracy");
-            policy.remove(name,now);nativeAltitude.remove(name);
-            deadReckoning.forgetReference(name);
-            if ("gps".equals(name)) {
-                gnssAltitude.clear();
-                publication.clearGpsMotion();
-            }
-            return;
-        }
-        Selector.Fix f = new Selector.Fix(name, loc.getLatitude(), loc.getLongitude(), loc.getAccuracy(),
+        Selector.Fix f = new Selector.Fix(name, loc.getLatitude(), loc.getLongitude(),
+                loc.hasAccuracy()?loc.getAccuracy():Double.NaN,
                 loc.getElapsedRealtimeNanos(), loc.isMock(), loc.getTime(), sequence + 1);
         double speed=loc.hasSpeed()?loc.getSpeed():Double.NaN;
         double speedAccuracy=loc.hasSpeedAccuracy()?loc.getSpeedAccuracyMetersPerSecond():Double.NaN;
@@ -471,10 +462,9 @@ public final class LocationService extends Service {
             }
             if ("track_conflict".equals(reason) && "gps".equals(name)) discardAid(name);
             if ("jump".equals(reason) || "inaccurate".equals(reason) || "invalid".equals(reason)) {
-                nativeAltitude.remove(name);
-                deadReckoning.forgetReference(name);
+                discardAid(name);
                 if ("gps".equals(name)) {
-                    gnssAltitude.clear();
+                    gnssMotion=null;
                     publication.clearGpsMotion();
                 }
             }

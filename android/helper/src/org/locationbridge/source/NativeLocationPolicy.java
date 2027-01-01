@@ -267,11 +267,13 @@ final class NativeLocationPolicy {
         if (f==null || !supported(f.source)) return reject(null,"invalid");
         String source=f.source;
         if (preferences.rejected(source)) return reject(source,"manual_rejection");
+        // Reject late callbacks before their quality verdict can reset newer motion data.
+        if (f.elapsed>0 && (f.elapsed<=cutoffs.getOrDefault(source,0L) || f.elapsed<=seen.getOrDefault(source,0L)))
+            return reject(source,"out_of_order");
+        if (Double.isNaN(f.accuracy)) return reject(source,"no_accuracy");
         if (!Selector.valid(f,now) || f.timestamp<=0 || f.sequence<=0) return reject(source,"invalid");
         if (now-f.elapsed>maxAge(source)) return reject(source,"stale");
         if (f.accuracy>1000) return reject(source,"inaccurate");
-        if (f.elapsed<=cutoffs.getOrDefault(source,0L) || f.elapsed<=seen.getOrDefault(source,0L))
-            return reject(source,"out_of_order");
         seen.put(source,f.elapsed);
         boolean gps="gps".equals(source);
         boolean trackConflict=gps ? gpsTrack!=null && gpsTrack.conflicts(f,agingRate) : conflictsWithGnss(f);

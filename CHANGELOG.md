@@ -2,6 +2,13 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## 1.1.5 (build 45)
+
+- Fixed-mount INS compares up to three seconds of ground-track change with gyro readings over the same interval to recover more of the turn entry. Turn-rate and lateral-force limits remain unchanged.
+- When linear acceleration arrives faster than raw force, the helper can reuse a confirmed correction within the original 40 ms limit to reduce missed braking. A sudden attitude change or conflicting force cancels reuse.
+- Callbacks without horizontal accuracy no longer withdraw valid fixes. Late malformed readings cannot clear newer motion data. Each retained fix still expires based on its original measurement time.
+- Disconnect before upgrading. After installing the APK, update the Termux components in the final **Settings → Setup** step before reconnecting.
+
 ## 1.1.4-test.3 (build 44)
 
 - Keep confirmed shallow turns through brief vibration with a fixed mount. A weak yaw signal can continue an existing turn but cannot start or reverse one.

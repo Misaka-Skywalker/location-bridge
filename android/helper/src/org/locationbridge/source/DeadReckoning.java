@@ -665,7 +665,10 @@ final class DeadReckoning {
     }
     private void rememberPosition(long elapsed) {
         positions.addLast(new Position(elapsed,latitude,longitude,velocityEast,velocityNorth,uncertainty()));
-        while(positions.size()>MAX_HISTORY_FRAMES || elapsed-positions.peekFirst().time>HISTORY_WINDOW) positions.removeFirst();
+        // Compare bank and swept course over the same window. Delayed fixes
+        // and sensor replay retain their own shorter admission deadlines.
+        while (positions.size()>MAX_HISTORY_FRAMES || elapsed-positions.peekFirst().time>CoordinatedTurn.WINDOW)
+            positions.removeFirst();
     }
     private double uncertainty() {
         double t=(lastSensor-origin.elapsed)/(double)S;

@@ -10,7 +10,7 @@ After disconnecting, check that the target has returned to its normal location, 
 
 ## Install and connect
 
-The source tree is at **1.1.4-test.3 (build 44)** with improved tracking of shallow turns during fixed-mount INS operation. The download link points to the latest public release. After upgrading the APK, update the Termux components in the final **Settings → Setup** step.
+**1.1.5 (build 45)** improves fixed-mount INS estimates during turns and braking. Disconnect the bridge before upgrading. After upgrading the APK, update the Termux components in the final **Settings → Setup** step.
 
 Use an ARM64 phone running Android 12 or later and an iPad or iPhone for testing.
 
